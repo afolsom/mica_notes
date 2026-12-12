@@ -1,0 +1,2146 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { DeleteConfirmDialog, MoveNodeDialog } from './components/Dialogs';
+import { FileExplorerSidebar } from './components/FileExplorerSidebar';
+import { FlowchartView } from './components/FlowchartView';
+import { FormatToolbar } from './components/FormatToolbar';
+import { LinkEditorDialog, LinkInsertPayload } from './components/LinkEditorDialog';
+import { MarkdownWorkspace } from './components/MarkdownWorkspace';
+import { MathEditorDialog, MathInsertPayload } from './components/MathEditorDialog';
+import { MindmapView } from './components/MindmapView';
+import { NoteLabelsBar } from './components/NoteLabelsBar';
+import { NoteLinkDialog, NoteLinkInsertPayload } from './components/NoteLinkDialog';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { TitleTabBar } from './components/TitleTabBar';
+import { FlowchartDocument } from './types/flowchart';
+import {
+  DesktopWorkspacePayload,
+  EditorHandle,
+  FSADirectoryHandle,
+  SortMode,
+  StorageSource,
+  ToastNotice,
+  ViewMode,
+  WorkspaceNode,
+} from './types/notes';
+import {
+  computeBacklinks,
+  getNoteStem,
+  normalizeWikiTarget,
+  resolveWikiLinkTarget,
+  rewriteWikiLinksForRename,
+  UnlinkedMentionEntry,
+} from './utils/backlinksUtils';
+import { DEFAULT_WORKSPACE_NODES } from './utils/defaultWorkspace';
+import {
+  buildTree,
+  canPickLocalDirectory,
+  createFolderOnDisk,
+  deleteEntryOnDisk,
+  downloadSingleFile,
+  ensureMarkdownExtension,
+  exportWorkspaceZip,
+  getBaseName,
+  joinPath,
+  moveFileOnDisk,
+  moveFolderOnDisk,
+  parseImportedFileList,
+  readLocalDirectoryRecursive,
+  sanitizeName,
+  writeFileToDisk,
+} from './utils/localFs';
+import {
+  applyMarkdownFormat,
+  computeDocumentStats,
+  extractHeadings,
+  FormatAction,
+  slugifyHeading,
+} from './utils/markdownUtils';
+import { extractNoteLabels, setMarkdownLabels } from './utils/frontmatterUtils';
+import {
+  createEmptyFlowchart,
+  loadFlowcharts,
+  rewriteFlowchartLinkedNoteIds,
+  saveFlowcharts,
+} from './utils/flowchartUtils';
+import { looksLikeUrl } from './utils/urlUtils';
+
+const STORAGE_KEY_NODES = 'mica_notes_workspace_v1';
+const STORAGE_KEY_PREFS = 'mica_notes_prefs_v2';
+
+interface HistoryEntry {
+  past: string[];
+  future: string[];
+}
+
+function loadInitialNodes(): WorkspaceNode[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_NODES);
+    if (raw) {
+      const parsed = JSON.parse(raw) as WorkspaceNode[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fallback to starter workspace
+  }
+  return DEFAULT_WORKSPACE_NODES;
+}
+
+function loadInitialPrefs() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_PREFS);
+    if (raw) {
+      return JSON.parse(raw) as {
+        theme?: 'light' | 'dark';
+        viewMode?: ViewMode;
+        splitRatio?: number;
+        sidebarWidth?: number;
+        sortMode?: SortMode;
+        syncScroll?: boolean;
+        outlineOpen?: boolean;
+        backlinksOpen?: boolean;
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export default function App() {
+  const initialPrefs = useMemo(() => loadInitialPrefs(), []);
+
+  const [nodes, setNodes] = useState<WorkspaceNode[]>(() => loadInitialNodes());
+  const [storageSource, setStorageSource] = useState<StorageSource>('browser');
+  const [diskRootHandle, setDiskRootHandle] = useState<FSADirectoryHandle | null>(null);
+  const [localFolderName, setLocalFolderName] = useState<string | null>(null);
+
+  const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
+    const loaded = loadInitialNodes();
+    const first = loaded.find((n) => n.type === 'file');
+    return first ? [first.id] : [];
+  });
+  const [activeFileId, setActiveFileId] = useState<string | null>(() => {
+    const loaded = loadInitialNodes();
+    return loaded.find((n) => n.type === 'file')?.id ?? null;
+  });
+  const [dirtyFileIds, setDirtyFileIds] = useState<Set<string>>(() => new Set());
+
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
+    () => new Set(['Projects', 'Meeting Notes', 'Journal'])
+  );
+  const [sortMode, setSortMode] = useState<SortMode>(initialPrefs.sortMode ?? 'name');
+  const [viewMode, setViewMode] = useState<ViewMode>(initialPrefs.viewMode ?? 'live');
+  const [splitRatio, setSplitRatio] = useState<number>(initialPrefs.splitRatio ?? 50);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(initialPrefs.sidebarWidth ?? 272);
+  const [draggingSidebar, setDraggingSidebar] = useState<boolean>(false);
+  const [syncScroll, setSyncScroll] = useState<boolean>(initialPrefs.syncScroll ?? true);
+  const [outlineOpen, setOutlineOpen] = useState<boolean>(initialPrefs.outlineOpen ?? false);
+  const [backlinksOpen, setBacklinksOpen] = useState<boolean>(initialPrefs.backlinksOpen ?? false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(initialPrefs.theme ?? 'light');
+
+  const [cursorPos, setCursorPos] = useState<number>(0);
+  const [moveTargetNode, setMoveTargetNode] = useState<WorkspaceNode | null>(null);
+  const [deleteTargetNode, setDeleteTargetNode] = useState<WorkspaceNode | null>(null);
+  const [mathModalState, setMathModalState] = useState<{
+    open: boolean;
+    initialLatex: string;
+    initialDisplayMode: boolean;
+    selStart: number;
+    selEnd: number;
+  } | null>(null);
+  const [linkModalState, setLinkModalState] = useState<{
+    open: boolean;
+    initialTitle: string;
+    initialUrl: string;
+    isEditingExisting: boolean;
+    selStart: number;
+    selEnd: number;
+  } | null>(null);
+  const [noteLinkModalState, setNoteLinkModalState] = useState<{
+    open: boolean;
+    initialTarget: string;
+    initialAlias: string;
+    selStart: number;
+    selEnd: number;
+  } | null>(null);
+  const [activeLabelFilter, setActiveLabelFilter] = useState<string | null>(null);
+  const [mindmapOpen, setMindmapOpen] = useState<boolean>(false);
+  const [mindmapSelectedLabels, setMindmapSelectedLabels] = useState<string[]>([]);
+  const [flowchartOpen, setFlowchartOpen] = useState<boolean>(false);
+  const initialFlowchartState = useMemo(() => loadFlowcharts(nodes), []);
+  const [flowchartDocs, setFlowchartDocs] = useState<FlowchartDocument[]>(
+    initialFlowchartState.documents
+  );
+  const [activeFlowchartId, setActiveFlowchartId] = useState<string>(
+    initialFlowchartState.activeId
+  );
+  const [labelFocusTick, setLabelFocusTick] = useState<number>(0);
+  const [notice, setNotice] = useState<ToastNotice | null>(null);
+
+  const historyRef = useRef<Map<string, HistoryEntry>>(new Map());
+  const [, forceHistoryTick] = useState(0);
+  const editorRef = useRef<EditorHandle | null>(null);
+  const fallbackFolderInputRef = useRef<HTMLInputElement>(null);
+  const saveTimerRef = useRef<number | null>(null);
+
+  // Sync Tailwind dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [theme]);
+
+  // Persist UI preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_PREFS,
+        JSON.stringify({
+          theme,
+          viewMode,
+          splitRatio,
+          sidebarWidth,
+          sortMode,
+          syncScroll,
+          outlineOpen,
+          backlinksOpen,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme, viewMode, splitRatio, sidebarWidth, sortMode, syncScroll, outlineOpen, backlinksOpen]);
+
+  // Persist browser-backed workspace nodes
+  useEffect(() => {
+    if (storageSource !== 'browser') return;
+    try {
+      localStorage.setItem(STORAGE_KEY_NODES, JSON.stringify(nodes));
+    } catch {
+      // ignore
+    }
+  }, [nodes, storageSource]);
+
+  // Persist flowcharts locally
+  useEffect(() => {
+    saveFlowcharts(flowchartDocs, activeFlowchartId);
+  }, [flowchartDocs, activeFlowchartId]);
+
+  // Resizable sidebar drag
+  useEffect(() => {
+    if (!draggingSidebar) return;
+    const onMove = (e: MouseEvent) => {
+      const clamped = Math.max(220, Math.min(380, e.clientX));
+      setSidebarWidth(clamped);
+    };
+    const onUp = () => setDraggingSidebar(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [draggingSidebar]);
+
+  // Global keyboard shortcut: Ctrl+\ toggles Explorer sidebar
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        setSidebarOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const showNotice = useCallback(
+    (
+      title: string,
+      tone: ToastNotice['tone'] = 'info',
+      detail?: string,
+      actionLabel?: string,
+      onAction?: () => void
+    ) => {
+      const id = `${Date.now()}-${Math.random()}`;
+      setNotice({ id, title, detail, tone, actionLabel, onAction });
+    },
+    []
+  );
+
+  // Auto-dismiss transient info/success notices without action buttons
+  useEffect(() => {
+    if (!notice || notice.actionLabel) return;
+    const t = window.setTimeout(() => setNotice(null), 3800);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
+  const nodesMap = useMemo(() => {
+    const m = new Map<string, WorkspaceNode>();
+    nodes.forEach((n) => m.set(n.id, n));
+    return m;
+  }, [nodes]);
+
+  const tree = useMemo(() => buildTree(nodes, sortMode), [nodes, sortMode]);
+
+  const activeFile = useMemo(() => {
+    if (!activeFileId) return null;
+    const found = nodesMap.get(activeFileId);
+    return found && found.type === 'file' ? found : null;
+  }, [activeFileId, nodesMap]);
+
+  const docStats = useMemo(
+    () => computeDocumentStats(activeFile?.content ?? '', cursorPos),
+    [activeFile?.content, cursorPos]
+  );
+
+  const activeFileLabels = useMemo(
+    () => (activeFile ? extractNoteLabels(activeFile.content ?? '') : []),
+    [activeFile]
+  );
+
+  const activeFileBacklinksCount = useMemo(() => {
+    if (!activeFile) return 0;
+    return computeBacklinks(activeFile, nodes).reduce(
+      (sum, entry) => sum + entry.occurrences.length,
+      0
+    );
+  }, [activeFile, nodes]);
+
+  const allWorkspaceLabels = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const node of nodes) {
+      if (node.type !== 'file') continue;
+      for (const label of extractNoteLabels(node.content ?? '')) {
+        const key = label.toLowerCase();
+        if (!seen.has(key)) {
+          seen.set(key, label);
+        }
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [nodes]);
+
+  const openFile = useCallback((fileId: string) => {
+    setActiveFileId(fileId);
+    setCursorPos(0);
+    setMindmapOpen(false);
+    setFlowchartOpen(false);
+    setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
+  }, []);
+
+  const handleToggleMindmap = useCallback(() => {
+    setMindmapOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setFlowchartOpen(false);
+        if (activeLabelFilter && mindmapSelectedLabels.length === 0) {
+          setMindmapSelectedLabels([activeLabelFilter]);
+        }
+      }
+      return next;
+    });
+  }, [activeLabelFilter, mindmapSelectedLabels.length]);
+
+  const handleToggleFlowchart = useCallback(() => {
+    setFlowchartOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setMindmapOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const closeTab = useCallback(
+    (fileId: string) => {
+      setOpenTabIds((prev) => {
+        const idx = prev.indexOf(fileId);
+        const next = prev.filter((id) => id !== fileId);
+        if (activeFileId === fileId) {
+          const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+          setActiveFileId(fallback);
+        }
+        return next;
+      });
+    },
+    [activeFileId]
+  );
+
+  // Write active content to disk (Electron native FS, Browser File System Access, or browser workspace)
+  const flushSaveFile = useCallback(
+    async (fileId: string, contentToSave: string) => {
+      if (storageSource === 'electron' && window.micaDesktop) {
+        try {
+          await window.micaDesktop.writeFile(fileId, contentToSave);
+          setDirtyFileIds((prev) => {
+            const next = new Set(prev);
+            next.delete(fileId);
+            return next;
+          });
+        } catch (err) {
+          showNotice(
+            'Could not save to local disk',
+            'error',
+            err instanceof Error ? err.message : 'Check write permissions for this folder.'
+          );
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          await writeFileToDisk(diskRootHandle, fileId, contentToSave);
+          setDirtyFileIds((prev) => {
+            const next = new Set(prev);
+            next.delete(fileId);
+            return next;
+          });
+        } catch (err) {
+          showNotice(
+            'Could not save to local disk',
+            'error',
+            err instanceof Error ? err.message : 'Check write permissions for this folder.'
+          );
+        }
+      } else {
+        setDirtyFileIds((prev) => {
+          const next = new Set(prev);
+          next.delete(fileId);
+          return next;
+        });
+      }
+    },
+    [storageSource, diskRootHandle, showNotice]
+  );
+
+  // Hydrate workspace from Electron main process payload
+  const applyDesktopWorkspace = useCallback(
+    (payload: DesktopWorkspacePayload, silent = false) => {
+      setDiskRootHandle(null);
+      setLocalFolderName(payload.folderName);
+      setStorageSource('electron');
+      setNodes(payload.nodes);
+      setDirtyFileIds(new Set());
+      historyRef.current.clear();
+
+      const topFolders = payload.nodes
+        .filter((n) => n.type === 'folder' && n.parentId === null)
+        .map((n) => n.id);
+      setExpandedFolders(new Set(topFolders));
+
+      const targetFile =
+        (payload.activeFileId &&
+          payload.nodes.find((n) => n.type === 'file' && n.id === payload.activeFileId)) ||
+        payload.nodes.find((n) => n.type === 'file') ||
+        null;
+
+      if (targetFile) {
+        setOpenTabIds([targetFile.id]);
+        setActiveFileId(targetFile.id);
+      } else {
+        setOpenTabIds([]);
+        setActiveFileId(null);
+      }
+
+      if (!silent) {
+        const fileCount = payload.nodes.filter((n) => n.type === 'file').length;
+        showNotice(
+          `Opened "${payload.folderName}"`,
+          'success',
+          `Loaded ${fileCount} local Markdown ${fileCount === 1 ? 'file' : 'files'}. Edits save directly to disk.`
+        );
+      }
+    },
+    [showNotice]
+  );
+
+  // Electron desktop startup: restore last folder or Explorer-launched .md file & subscribe to Explorer opens
+  useEffect(() => {
+    const desktopApi = window.micaDesktop;
+    if (!desktopApi) return;
+
+    desktopApi
+      .getInitialWorkspace()
+      .then((payload) => {
+        if (payload) {
+          applyDesktopWorkspace(payload, true);
+        }
+      })
+      .catch(() => {});
+
+    const unsubOpen = desktopApi.onOpenFileWorkspace((payload) => {
+      applyDesktopWorkspace(payload, false);
+    });
+
+    return () => {
+      unsubOpen();
+    };
+  }, [applyDesktopWorkspace]);
+
+  // Keep latest refs for auto-save flush when closing the Electron window
+  const latestStateRef = useRef({ nodes, dirtyFileIds, storageSource });
+  latestStateRef.current = { nodes, dirtyFileIds, storageSource };
+
+  useEffect(() => {
+    const desktopApi = window.micaDesktop;
+    if (!desktopApi) return;
+
+    const unsubClose = desktopApi.onBeforeClose(async () => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const { nodes: curNodes, dirtyFileIds: curDirty, storageSource: curSource } =
+        latestStateRef.current;
+
+      if (curSource === 'electron' && curDirty.size > 0) {
+        const tasks: Promise<unknown>[] = [];
+        curDirty.forEach((fileId) => {
+          const found = curNodes.find((n) => n.id === fileId && n.type === 'file');
+          if (found) {
+            tasks.push(desktopApi.writeFile(found.id, found.content ?? '').catch(() => {}));
+          }
+        });
+        await Promise.all(tasks);
+      }
+      desktopApi.confirmCloseReady();
+    });
+
+    return () => {
+      unsubClose();
+    };
+  }, []);
+
+  const handleSaveNow = useCallback(() => {
+    if (!activeFile) return;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    flushSaveFile(activeFile.id, activeFile.content ?? '');
+    showNotice(`Saved ${activeFile.name}`, 'success');
+  }, [activeFile, flushSaveFile, showNotice]);
+
+  // Update file content + push Undo history + debounced save
+  const updateActiveContent = useCallback(
+    (nextContent: string, recordHistory = true) => {
+      if (!activeFile) return;
+      const fileId = activeFile.id;
+      const prevContent = activeFile.content ?? '';
+      if (nextContent === prevContent) return;
+
+      if (recordHistory) {
+        const entry = historyRef.current.get(fileId) ?? { past: [], future: [] };
+        entry.past = [...entry.past.slice(-60), prevContent];
+        entry.future = [];
+        historyRef.current.set(fileId, entry);
+        forceHistoryTick((n) => n + 1);
+      }
+
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === fileId ? { ...n, content: nextContent, updatedAt: Date.now() } : n
+        )
+      );
+
+      setDirtyFileIds((prev) => {
+        const next = new Set(prev);
+        next.add(fileId);
+        return next;
+      });
+
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        flushSaveFile(fileId, nextContent);
+      }, 650);
+    },
+    [activeFile, flushSaveFile]
+  );
+
+  const handleUpdateActiveLabels = useCallback(
+    (nextLabels: string[]) => {
+      if (!activeFile) return;
+      const nextContent = setMarkdownLabels(activeFile.content ?? '', nextLabels);
+      updateActiveContent(nextContent, true);
+    },
+    [activeFile, updateActiveContent]
+  );
+
+  const handleToggleLabelFilter = useCallback((label: string) => {
+    setSidebarOpen(true);
+    setActiveLabelFilter((prev) =>
+      prev && prev.toLowerCase() === label.toLowerCase() ? null : label
+    );
+  }, []);
+
+  const handleRenameLabel = useCallback(
+    async (oldLabel: string, newLabel: string) => {
+      const cleanNew = newLabel.trim();
+      if (!cleanNew || cleanNew.toLowerCase() === oldLabel.toLowerCase()) return;
+      const oldKey = oldLabel.toLowerCase();
+      const updatedFiles: Array<{ id: string; content: string }> = [];
+
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.type !== 'file') return n;
+          const labels = extractNoteLabels(n.content ?? '');
+          if (!labels.some((l) => l.toLowerCase() === oldKey)) return n;
+          const nextLabels = labels.map((l) => (l.toLowerCase() === oldKey ? cleanNew : l));
+          const nextContent = setMarkdownLabels(n.content ?? '', nextLabels);
+          updatedFiles.push({ id: n.id, content: nextContent });
+          return { ...n, content: nextContent, updatedAt: Date.now() };
+        })
+      );
+
+      setActiveLabelFilter((prev) =>
+        prev && prev.toLowerCase() === oldKey ? cleanNew : prev
+      );
+      setMindmapSelectedLabels((prev) => {
+        if (prev.length === 0) return prev;
+        const mapped = prev.map((l) => (l.toLowerCase() === oldKey ? cleanNew : l));
+        const seen = new Set<string>();
+        return mapped.filter((l) => {
+          const k = l.toLowerCase();
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      });
+
+      for (const file of updatedFiles) {
+        await flushSaveFile(file.id, file.content);
+      }
+    },
+    [flushSaveFile]
+  );
+
+  const handleDeleteLabel = useCallback(
+    async (targetLabel: string) => {
+      const targetKey = targetLabel.toLowerCase();
+      const updatedFiles: Array<{ id: string; content: string }> = [];
+
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.type !== 'file') return n;
+          const labels = extractNoteLabels(n.content ?? '');
+          if (!labels.some((l) => l.toLowerCase() === targetKey)) return n;
+          const nextLabels = labels.filter((l) => l.toLowerCase() !== targetKey);
+          const nextContent = setMarkdownLabels(n.content ?? '', nextLabels);
+          updatedFiles.push({ id: n.id, content: nextContent });
+          return { ...n, content: nextContent, updatedAt: Date.now() };
+        })
+      );
+
+      setActiveLabelFilter((prev) =>
+        prev && prev.toLowerCase() === targetKey ? null : prev
+      );
+      setMindmapSelectedLabels((prev) =>
+        prev.filter((l) => l.toLowerCase() !== targetKey)
+      );
+
+      for (const file of updatedFiles) {
+        await flushSaveFile(file.id, file.content);
+      }
+    },
+    [flushSaveFile]
+  );
+
+  const handleManageNodeLabels = useCallback(
+    (fileId: string) => {
+      openFile(fileId);
+      setLabelFocusTick((n) => n + 1);
+    },
+    [openFile]
+  );
+
+  const activeHistory = activeFile ? historyRef.current.get(activeFile.id) : undefined;
+  const canUndo = Boolean(activeHistory && activeHistory.past.length > 0);
+  const canRedo = Boolean(activeHistory && activeHistory.future.length > 0);
+
+  const handleUndo = useCallback(() => {
+    if (!activeFile) return;
+    const entry = historyRef.current.get(activeFile.id);
+    if (!entry || entry.past.length === 0) return;
+    const previous = entry.past[entry.past.length - 1];
+    entry.past = entry.past.slice(0, -1);
+    entry.future = [activeFile.content ?? '', ...entry.future.slice(0, 60)];
+    forceHistoryTick((n) => n + 1);
+    updateActiveContent(previous, false);
+  }, [activeFile, updateActiveContent]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeFile) return;
+    const entry = historyRef.current.get(activeFile.id);
+    if (!entry || entry.future.length === 0) return;
+    const nextVal = entry.future[0];
+    entry.future = entry.future.slice(1);
+    entry.past = [...entry.past.slice(-60), activeFile.content ?? ''];
+    forceHistoryTick((n) => n + 1);
+    updateActiveContent(nextVal, false);
+  }, [activeFile, updateActiveContent]);
+
+  const handleOpenLinkEditor = useCallback(() => {
+    if (!activeFile) return;
+    const content = activeFile.content ?? '';
+    const sel = editorRef.current?.getSelection() ?? {
+      start: content.length,
+      end: content.length,
+    };
+    const rawSelected = content.slice(sel.start, sel.end).trim();
+
+    let initialTitle = '';
+    let initialUrl = '';
+    let isEditingExisting = false;
+    let selStart = sel.start;
+    let selEnd = sel.end;
+
+    const mdLinkMatch = rawSelected.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (mdLinkMatch) {
+      initialTitle = mdLinkMatch[1];
+      initialUrl = mdLinkMatch[2].trim();
+      isEditingExisting = true;
+    } else if (sel.start === sel.end) {
+      // Check if cursor is resting inside an existing [title](url) on the current line
+      const lineStart = content.lastIndexOf('\n', sel.start - 1) + 1;
+      const nextNl = content.indexOf('\n', sel.start);
+      const lineEnd = nextNl === -1 ? content.length : nextNl;
+      const lineText = content.slice(lineStart, lineEnd);
+      const relCursor = sel.start - lineStart;
+      const linkRegex = /(?<!!)\[([^\]]+)\]\(([^)]+)\)/g;
+      let m: RegExpExecArray | null;
+      while ((m = linkRegex.exec(lineText)) !== null) {
+        if (relCursor >= m.index && relCursor <= m.index + m[0].length) {
+          initialTitle = m[1];
+          initialUrl = m[2].trim();
+          isEditingExisting = true;
+          selStart = lineStart + m.index;
+          selEnd = selStart + m[0].length;
+          break;
+        }
+      }
+    } else if (rawSelected) {
+      if (looksLikeUrl(rawSelected)) {
+        initialUrl = rawSelected;
+      } else {
+        initialTitle = rawSelected;
+      }
+    }
+
+    setLinkModalState({
+      open: true,
+      initialTitle,
+      initialUrl,
+      isEditingExisting,
+      selStart,
+      selEnd,
+    });
+  }, [activeFile]);
+
+  const handleInsertLink = useCallback(
+    ({ title, url }: LinkInsertPayload) => {
+      if (!activeFile || !linkModalState) return;
+      const content = activeFile.content ?? '';
+      const { selStart, selEnd } = linkModalState;
+      const before = content.slice(0, selStart);
+      const after = content.slice(selEnd);
+
+      const safeTitle = title.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+      const insertion = `[${safeTitle}](${url})`;
+      const nextContent = before + insertion + after;
+      const nextCursor = before.length + insertion.length;
+
+      setLinkModalState(null);
+      updateActiveContent(nextContent, true);
+
+      window.requestAnimationFrame(() => {
+        editorRef.current?.setSelection(nextCursor, nextCursor);
+        setCursorPos(nextCursor);
+      });
+    },
+    [activeFile, linkModalState, updateActiveContent]
+  );
+
+  const handleOpenNoteLinkDialog = useCallback(() => {
+    if (!activeFile) return;
+    const content = activeFile.content ?? '';
+    const sel = editorRef.current?.getSelection() ?? {
+      start: content.length,
+      end: content.length,
+    };
+    const rawSelected = content.slice(sel.start, sel.end).trim();
+    const wikiMatch = rawSelected.match(/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/);
+
+    setNoteLinkModalState({
+      open: true,
+      initialTarget: wikiMatch ? wikiMatch[1].trim() : rawSelected,
+      initialAlias: wikiMatch?.[2]?.trim() ?? '',
+      selStart: sel.start,
+      selEnd: sel.end,
+    });
+  }, [activeFile]);
+
+  const handleInsertNoteLink = useCallback(
+    ({ target, alias }: NoteLinkInsertPayload) => {
+      if (!activeFile || !noteLinkModalState) return;
+      const content = activeFile.content ?? '';
+      const { selStart, selEnd } = noteLinkModalState;
+      const before = content.slice(0, selStart);
+      const after = content.slice(selEnd);
+
+      const insertion = alias ? `[[${target}|${alias}]]` : `[[${target}]]`;
+      const nextContent = before + insertion + after;
+      const nextCursor = before.length + insertion.length;
+
+      setNoteLinkModalState(null);
+      updateActiveContent(nextContent, true);
+
+      window.requestAnimationFrame(() => {
+        editorRef.current?.setSelection(nextCursor, nextCursor);
+        setCursorPos(nextCursor);
+      });
+    },
+    [activeFile, noteLinkModalState, updateActiveContent]
+  );
+
+  const handleJumpToNoteLine = useCallback(
+    (fileId: string, line: number) => {
+      openFile(fileId);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          editorRef.current?.scrollToLine(line);
+        });
+      });
+    },
+    [openFile]
+  );
+
+  const handleLinkUnlinkedMention = useCallback(
+    async (mention: UnlinkedMentionEntry) => {
+      if (!activeFile) return;
+      const sourceNode = nodesMap.get(mention.sourceFile.id);
+      if (!sourceNode || sourceNode.type !== 'file') return;
+      const sourceText = sourceNode.content ?? '';
+      if (sourceText.slice(mention.from, mention.to) !== mention.matchedText) return;
+
+      const targetStem = getNoteStem(activeFile.name);
+      const replacement =
+        mention.matchedText === targetStem
+          ? `[[${targetStem}]]`
+          : `[[${targetStem}|${mention.matchedText}]]`;
+      const nextContent =
+        sourceText.slice(0, mention.from) + replacement + sourceText.slice(mention.to);
+
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === sourceNode.id ? { ...n, content: nextContent, updatedAt: Date.now() } : n
+        )
+      );
+      await flushSaveFile(sourceNode.id, nextContent);
+      showNotice(`Linked mention in "${sourceNode.name}"`, 'success');
+    },
+    [activeFile, nodesMap, flushSaveFile, showNotice]
+  );
+
+  const handleFormatAction = useCallback(
+    (action: FormatAction, option?: string) => {
+      if (!activeFile) return;
+      if (action === 'link') {
+        handleOpenLinkEditor();
+        return;
+      }
+      const currentVal = activeFile.content ?? '';
+      const sel = editorRef.current?.getSelection() ?? {
+        start: currentVal.length,
+        end: currentVal.length,
+      };
+
+      const result = applyMarkdownFormat(currentVal, sel.start, sel.end, action, option);
+      updateActiveContent(result.value, true);
+
+      const nextSelStart =
+        action === 'table' && viewMode === 'live'
+          ? result.value.length - (currentVal.length - sel.end)
+          : result.selectionStart;
+      const nextSelEnd =
+        action === 'table' && viewMode === 'live' ? nextSelStart : result.selectionEnd;
+
+      window.requestAnimationFrame(() => {
+        editorRef.current?.setSelection(nextSelStart, nextSelEnd);
+        setCursorPos(nextSelStart);
+      });
+    },
+    [activeFile, handleOpenLinkEditor, updateActiveContent, viewMode]
+  );
+
+  const handleOpenMathEditor = useCallback(() => {
+    if (!activeFile) return;
+    const content = activeFile.content ?? '';
+    const sel = editorRef.current?.getSelection() ?? {
+      start: content.length,
+      end: content.length,
+    };
+    const rawSelected = content.slice(sel.start, sel.end).trim();
+
+    let initialLatex = '';
+    let initialDisplayMode = false;
+
+    if (rawSelected.startsWith('$$') && rawSelected.endsWith('$$') && rawSelected.length > 4) {
+      initialLatex = rawSelected.slice(2, -2).trim();
+      initialDisplayMode = true;
+    } else if (rawSelected.startsWith('$') && rawSelected.endsWith('$') && rawSelected.length > 2) {
+      initialLatex = rawSelected.slice(1, -1).trim();
+      initialDisplayMode = false;
+    } else if (rawSelected) {
+      initialLatex = rawSelected;
+    }
+
+    setMathModalState({
+      open: true,
+      initialLatex,
+      initialDisplayMode,
+      selStart: sel.start,
+      selEnd: sel.end,
+    });
+  }, [activeFile]);
+
+  const handleInsertMath = useCallback(
+    ({ latex, displayMode }: MathInsertPayload) => {
+      if (!activeFile || !mathModalState) return;
+      const content = activeFile.content ?? '';
+      const { selStart, selEnd } = mathModalState;
+      const before = content.slice(0, selStart);
+      const after = content.slice(selEnd);
+
+      let insertion = '';
+      if (displayMode) {
+        const lead = before.length > 0 && !before.endsWith('\n') ? '\n\n' : '';
+        const trail = after.length > 0 && !after.startsWith('\n') ? '\n\n' : '\n';
+        insertion = `${lead}$$\n${latex}\n$$${trail}`;
+      } else {
+        insertion = `$${latex}$`;
+      }
+
+      const nextContent = before + insertion + after;
+      const nextCursor = before.length + insertion.length;
+      setMathModalState(null);
+      updateActiveContent(nextContent, true);
+
+      window.requestAnimationFrame(() => {
+        editorRef.current?.setSelection(nextCursor, nextCursor);
+        setCursorPos(nextCursor);
+      });
+    },
+    [activeFile, mathModalState, updateActiveContent]
+  );
+
+  // Generate unique name in target folder
+  const getUniquePath = useCallback(
+    (parentId: string | null, desiredName: string, type: 'file' | 'folder') => {
+      const normalized =
+        type === 'file' ? ensureMarkdownExtension(desiredName) : sanitizeName(desiredName) || 'New Folder';
+      const existingIds = new Set(nodes.map((n) => n.id.toLowerCase()));
+
+      let candidate = normalized;
+      let counter = 2;
+      while (existingIds.has(joinPath(parentId, candidate).toLowerCase())) {
+        if (type === 'file') {
+          const dotIdx = normalized.lastIndexOf('.');
+          const stem = dotIdx > 0 ? normalized.slice(0, dotIdx) : normalized;
+          const ext = dotIdx > 0 ? normalized.slice(dotIdx) : '.md';
+          candidate = `${stem} (${counter})${ext}`;
+        } else {
+          candidate = `${normalized} (${counter})`;
+        }
+        counter++;
+      }
+
+      return { name: candidate, id: joinPath(parentId, candidate) };
+    },
+    [nodes]
+  );
+
+  const handleCreateNode = useCallback(
+    async (type: 'file' | 'folder', parentId: string | null, rawName: string) => {
+      const { name, id } = getUniquePath(parentId, rawName, type);
+      const starterTitle = name.replace(/\.(md|markdown|txt)$/i, '');
+      const initialContent = type === 'file' ? `# ${starterTitle}\n\n` : undefined;
+
+      if (storageSource === 'electron' && window.micaDesktop) {
+        try {
+          if (type === 'folder') {
+            await window.micaDesktop.createFolder(id);
+          } else {
+            await window.micaDesktop.writeFile(id, initialContent ?? '');
+          }
+        } catch (err) {
+          showNotice(
+            `Could not create ${type} on disk`,
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          if (type === 'folder') {
+            await createFolderOnDisk(diskRootHandle, id);
+          } else {
+            await writeFileToDisk(diskRootHandle, id, initialContent ?? '');
+          }
+        } catch (err) {
+          showNotice(
+            `Could not create ${type} on disk`,
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      }
+
+      const newNode: WorkspaceNode = {
+        id,
+        name,
+        type,
+        parentId,
+        content: initialContent,
+        updatedAt: Date.now(),
+      };
+
+      setNodes((prev) => [...prev, newNode]);
+
+      if (parentId) {
+        setExpandedFolders((prev) => new Set(prev).add(parentId));
+      }
+
+      if (type === 'file') {
+        openFile(id);
+        window.requestAnimationFrame(() => editorRef.current?.focus());
+      } else {
+        setExpandedFolders((prev) => new Set(prev).add(id));
+      }
+    },
+    [getUniquePath, storageSource, diskRootHandle, openFile, showNotice]
+  );
+
+  const handleQuickNewNote = useCallback(() => {
+    const parentId = activeFile?.parentId ?? null;
+    handleCreateNode('file', parentId, 'Untitled Note.md');
+  }, [activeFile, handleCreateNode]);
+
+  const handleCreateNoteFromFlowchartShape = useCallback(
+    async (
+      rawTitle: string,
+      shapeNotes: string | undefined,
+      parentId: string | null
+    ): Promise<WorkspaceNode | null> => {
+      const desiredTitle = rawTitle.trim() || 'Flowchart Note';
+      const { name, id } = getUniquePath(parentId, desiredTitle, 'file');
+      const starterTitle = getNoteStem(name);
+      const bodySection = shapeNotes?.trim() ? `${shapeNotes.trim()}\n` : '';
+      const initialContent = `# ${starterTitle}\n\n${bodySection}`;
+
+      if (storageSource === 'electron' && window.micaDesktop) {
+        try {
+          await window.micaDesktop.writeFile(id, initialContent);
+        } catch (err) {
+          showNotice(
+            'Could not create note on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return null;
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          await writeFileToDisk(diskRootHandle, id, initialContent);
+        } catch (err) {
+          showNotice(
+            'Could not create note on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return null;
+        }
+      }
+
+      const newNode: WorkspaceNode = {
+        id,
+        name,
+        type: 'file',
+        parentId,
+        content: initialContent,
+        updatedAt: Date.now(),
+      };
+
+      setNodes((prev) => [...prev, newNode]);
+      if (parentId) {
+        setExpandedFolders((prev) => new Set(prev).add(parentId));
+      }
+
+      showNotice(
+        `Created "${name}"`,
+        'success',
+        'Linked to flowchart shape.',
+        'Open Note',
+        () => openFile(id)
+      );
+      return newNode;
+    },
+    [getUniquePath, storageSource, diskRootHandle, openFile, showNotice]
+  );
+
+  const handleUpdateFlowchartDoc = useCallback((updatedDoc: FlowchartDocument) => {
+    setFlowchartDocs((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
+  }, []);
+
+  const handleCreateFlowchartDoc = useCallback(
+    (name?: string) => {
+      const docName =
+        name?.trim() || `Flowchart ${flowchartDocs.length + 1}`;
+      const newDoc = createEmptyFlowchart(docName);
+      setFlowchartDocs((prev) => [...prev, newDoc]);
+      setActiveFlowchartId(newDoc.id);
+    },
+    [flowchartDocs.length]
+  );
+
+  const handleRenameFlowchartDoc = useCallback((docId: string, newName: string) => {
+    const clean = newName.trim();
+    if (!clean) return;
+    setFlowchartDocs((prev) =>
+      prev.map((d) => (d.id === docId ? { ...d, name: clean, updatedAt: Date.now() } : d))
+    );
+  }, []);
+
+  const handleDeleteFlowchartDoc = useCallback(
+    (docId: string) => {
+      setFlowchartDocs((prev) => {
+        if (prev.length <= 1) return prev;
+        const filtered = prev.filter((d) => d.id !== docId);
+        if (activeFlowchartId === docId && filtered[0]) {
+          setActiveFlowchartId(filtered[0].id);
+        }
+        return filtered;
+      });
+    },
+    [activeFlowchartId]
+  );
+
+  const handleOpenWikiLink = useCallback(
+    async (rawTarget: string, heading?: string) => {
+      const resolved = resolveWikiLinkTarget(rawTarget, nodes, activeFile?.parentId ?? null);
+      if (resolved) {
+        openFile(resolved.id);
+        if (heading) {
+          const targetSlug = slugifyHeading(heading);
+          const match = extractHeadings(resolved.content ?? '').find(
+            (h) => slugifyHeading(h.text) === targetSlug
+          );
+          if (match) {
+            window.requestAnimationFrame(() => {
+              window.requestAnimationFrame(() => {
+                editorRef.current?.scrollToLine(match.line);
+              });
+            });
+          }
+        }
+        return;
+      }
+
+      const cleanTarget = normalizeWikiTarget(rawTarget);
+      if (!cleanTarget) return;
+
+      const parts = cleanTarget.split('/').map((p) => sanitizeName(p)).filter(Boolean);
+      if (parts.length === 0) return;
+
+      const rawFileName = parts[parts.length - 1];
+      const folderParts = parts.slice(0, -1);
+
+      let parentId: string | null = folderParts.length === 0 ? activeFile?.parentId ?? null : null;
+      const newFolders: WorkspaceNode[] = [];
+
+      if (folderParts.length > 0) {
+        for (const folderSeg of folderParts) {
+          const folderId = joinPath(parentId, folderSeg);
+          const exists = nodes.some((n) => n.id.toLowerCase() === folderId.toLowerCase());
+          if (!exists) {
+            if (storageSource === 'electron' && window.micaDesktop) {
+              try {
+                await window.micaDesktop.createFolder(folderId);
+              } catch {
+                // ignore if already exists
+              }
+            } else if (storageSource === 'disk' && diskRootHandle) {
+              try {
+                await createFolderOnDisk(diskRootHandle, folderId);
+              } catch {
+                // ignore
+              }
+            }
+            newFolders.push({
+              id: folderId,
+              name: folderSeg,
+              type: 'folder',
+              parentId,
+              updatedAt: Date.now(),
+            });
+          }
+          parentId = folderId;
+        }
+      }
+
+      const fileName = ensureMarkdownExtension(rawFileName);
+      const fileId = joinPath(parentId, fileName);
+      const starterTitle = getNoteStem(fileName);
+      const initialContent = `# ${starterTitle}\n\n`;
+
+      if (storageSource === 'electron' && window.micaDesktop) {
+        try {
+          await window.micaDesktop.writeFile(fileId, initialContent);
+        } catch (err) {
+          showNotice(
+            'Could not create linked note on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          await writeFileToDisk(diskRootHandle, fileId, initialContent);
+        } catch (err) {
+          showNotice(
+            'Could not create linked note on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      }
+
+      const newFile: WorkspaceNode = {
+        id: fileId,
+        name: fileName,
+        type: 'file',
+        parentId,
+        content: initialContent,
+        updatedAt: Date.now(),
+      };
+
+      setNodes((prev) => [...prev, ...newFolders, newFile]);
+      if (parentId) {
+        setExpandedFolders((prev) => {
+          const next = new Set(prev);
+          newFolders.forEach((f) => next.add(f.id));
+          next.add(parentId!);
+          return next;
+        });
+      }
+      openFile(fileId);
+      showNotice(`Created "${fileName}"`, 'success');
+      window.requestAnimationFrame(() => editorRef.current?.focus());
+    },
+    [nodes, activeFile, openFile, storageSource, diskRootHandle, showNotice]
+  );
+
+  const handleRenameNode = useCallback(
+    async (nodeId: string, rawNewName: string) => {
+      const target = nodesMap.get(nodeId);
+      if (!target) return;
+
+      const cleanName =
+        target.type === 'file'
+          ? ensureMarkdownExtension(rawNewName)
+          : sanitizeName(rawNewName) || target.name;
+      if (cleanName === target.name) return;
+
+      const newId = joinPath(target.parentId, cleanName);
+      if (nodes.some((n) => n.id.toLowerCase() === newId.toLowerCase() && n.id !== nodeId)) {
+        showNotice(`"${cleanName}" already exists in this folder.`, 'warning');
+        return;
+      }
+
+      if (storageSource === 'electron' && window.micaDesktop) {
+        try {
+          await window.micaDesktop.moveEntry(nodeId, newId);
+        } catch (err) {
+          showNotice(
+            'Could not rename on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          if (target.type === 'file') {
+            await moveFileOnDisk(diskRootHandle, nodeId, newId, target.content ?? '');
+          } else {
+            await moveFolderOnDisk(diskRootHandle, nodeId, newId, nodes);
+          }
+        } catch (err) {
+          showNotice(
+            'Could not rename on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      }
+
+      const oldPrefix = `${nodeId}/`;
+      const updatedLinkFiles: Array<{ id: string; content: string }> = [];
+
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id === nodeId) {
+            return { ...n, id: newId, name: cleanName, updatedAt: Date.now() };
+          }
+          if (target.type === 'folder' && n.id.startsWith(oldPrefix)) {
+            const updatedId = newId + n.id.slice(nodeId.length);
+            const updatedParent =
+              n.parentId === nodeId
+                ? newId
+                : n.parentId && n.parentId.startsWith(oldPrefix)
+                ? newId + n.parentId.slice(nodeId.length)
+                : n.parentId;
+            return { ...n, id: updatedId, parentId: updatedParent };
+          }
+          if (target.type === 'file' && n.type === 'file' && n.id !== nodeId) {
+            const currentText = n.content ?? '';
+            const rewritten = rewriteWikiLinksForRename(
+              currentText,
+              target,
+              cleanName,
+              newId,
+              prev,
+              n.parentId
+            );
+            if (rewritten !== currentText) {
+              updatedLinkFiles.push({ id: n.id, content: rewritten });
+              return { ...n, content: rewritten, updatedAt: Date.now() };
+            }
+          }
+          return n;
+        })
+      );
+
+      for (const file of updatedLinkFiles) {
+        await flushSaveFile(file.id, file.content);
+      }
+
+      // Update open tabs, active file, expanded folders
+      setOpenTabIds((prev) =>
+        prev.map((tabId) => {
+          if (tabId === nodeId) return newId;
+          if (target.type === 'folder' && tabId.startsWith(oldPrefix)) {
+            return newId + tabId.slice(nodeId.length);
+          }
+          return tabId;
+        })
+      );
+
+      setActiveFileId((prev) => {
+        if (!prev) return prev;
+        if (prev === nodeId) return newId;
+        if (target.type === 'folder' && prev.startsWith(oldPrefix)) {
+          return newId + prev.slice(nodeId.length);
+        }
+        return prev;
+      });
+
+      if (target.type === 'folder') {
+        setExpandedFolders((prev) => {
+          const next = new Set<string>();
+          prev.forEach((f) => {
+            if (f === nodeId) next.add(newId);
+            else if (f.startsWith(oldPrefix)) next.add(newId + f.slice(nodeId.length));
+            else next.add(f);
+          });
+          return next;
+        });
+      }
+
+      setFlowchartDocs((prev) =>
+        rewriteFlowchartLinkedNoteIds(prev, nodeId, newId, target.type === 'folder')
+      );
+    },
+    [nodesMap, nodes, storageSource, diskRootHandle, flushSaveFile, showNotice]
+  );
+
+  const handleMoveNode = useCallback(
+    async (sourceId: string, targetFolderId: string | null) => {
+      const source = nodesMap.get(sourceId);
+      if (!source) return;
+      if (source.parentId === targetFolderId) return;
+      if (source.type === 'folder' && targetFolderId && (targetFolderId === sourceId || targetFolderId.startsWith(`${sourceId}/`))) {
+        showNotice('Cannot move a folder inside itself.', 'warning');
+        return;
+      }
+
+      const newId = joinPath(targetFolderId, source.name);
+      if (nodes.some((n) => n.id.toLowerCase() === newId.toLowerCase())) {
+        showNotice(`An item named "${source.name}" already exists in the destination folder.`, 'warning');
+        return;
+      }
+
+      if (storageSource === 'electron' && window.micaDesktop) {
+        try {
+          await window.micaDesktop.moveEntry(sourceId, newId);
+        } catch (err) {
+          showNotice(
+            'Could not move item on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          if (source.type === 'file') {
+            await moveFileOnDisk(diskRootHandle, sourceId, newId, source.content ?? '');
+          } else {
+            await moveFolderOnDisk(diskRootHandle, sourceId, newId, nodes);
+          }
+        } catch (err) {
+          showNotice(
+            'Could not move item on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      }
+
+      const oldPrefix = `${sourceId}/`;
+      setNodes((prev) =>
+        prev.map((n) => {
+          if (n.id === sourceId) {
+            return { ...n, id: newId, parentId: targetFolderId, updatedAt: Date.now() };
+          }
+          if (source.type === 'folder' && n.id.startsWith(oldPrefix)) {
+            const updatedId = newId + n.id.slice(sourceId.length);
+            const updatedParent =
+              n.parentId === sourceId
+                ? newId
+                : n.parentId && n.parentId.startsWith(oldPrefix)
+                ? newId + n.parentId.slice(sourceId.length)
+                : n.parentId;
+            return { ...n, id: updatedId, parentId: updatedParent };
+          }
+          return n;
+        })
+      );
+
+      setOpenTabIds((prev) =>
+        prev.map((tabId) => {
+          if (tabId === sourceId) return newId;
+          if (source.type === 'folder' && tabId.startsWith(oldPrefix)) {
+            return newId + tabId.slice(sourceId.length);
+          }
+          return tabId;
+        })
+      );
+
+      setActiveFileId((prev) => {
+        if (!prev) return prev;
+        if (prev === sourceId) return newId;
+        if (source.type === 'folder' && prev.startsWith(oldPrefix)) {
+          return newId + prev.slice(sourceId.length);
+        }
+        return prev;
+      });
+
+      if (targetFolderId) {
+        setExpandedFolders((prev) => new Set(prev).add(targetFolderId));
+      }
+
+      setFlowchartDocs((prev) =>
+        rewriteFlowchartLinkedNoteIds(prev, sourceId, newId, source.type === 'folder')
+      );
+
+      const destLabel = targetFolderId ? getBaseName(targetFolderId) : localFolderName || 'Root';
+      showNotice(`Moved "${source.name}" to ${destLabel}`, 'success');
+    },
+    [nodesMap, nodes, storageSource, diskRootHandle, localFolderName, showNotice]
+  );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteTargetNode) return;
+    const target = deleteTargetNode;
+    setDeleteTargetNode(null);
+
+    if (storageSource === 'electron' && window.micaDesktop) {
+      try {
+        await window.micaDesktop.deleteEntry(target.id);
+      } catch (err) {
+        showNotice(
+          'Could not delete from disk',
+          'error',
+          err instanceof Error ? err.message : undefined
+        );
+        return;
+      }
+    } else if (storageSource === 'disk' && diskRootHandle) {
+      try {
+        await deleteEntryOnDisk(diskRootHandle, target.id, true);
+      } catch (err) {
+        showNotice(
+          'Could not delete from disk',
+          'error',
+          err instanceof Error ? err.message : undefined
+        );
+        return;
+      }
+    }
+
+    const prefix = `${target.id}/`;
+    const isRemoved = (id: string) =>
+      id === target.id || (target.type === 'folder' && id.startsWith(prefix));
+
+    const remainingNodes = nodes.filter((n) => !isRemoved(n.id));
+    setNodes(remainingNodes);
+
+    setOpenTabIds((prev) => {
+      const nextTabs = prev.filter((id) => !isRemoved(id));
+      if (activeFileId && isRemoved(activeFileId)) {
+        const fallback =
+          nextTabs[0] ?? remainingNodes.find((n) => n.type === 'file')?.id ?? null;
+        setActiveFileId(fallback);
+        if (fallback && !nextTabs.includes(fallback)) {
+          return [fallback];
+        }
+      }
+      return nextTabs;
+    });
+
+    showNotice(`Deleted "${target.name}"`, 'info');
+  }, [deleteTargetNode, storageSource, diskRootHandle, nodes, activeFileId, showNotice]);
+
+  const handleTogglePin = useCallback((fileId: string) => {
+    setNodes((prev) =>
+      prev.map((n) => (n.id === fileId ? { ...n, pinned: !n.pinned } : n))
+    );
+  }, []);
+
+  const handleDuplicateFile = useCallback(
+    async (fileId: string) => {
+      const original = nodesMap.get(fileId);
+      if (!original || original.type !== 'file') return;
+
+      const dotIdx = original.name.lastIndexOf('.');
+      const stem = dotIdx > 0 ? original.name.slice(0, dotIdx) : original.name;
+      const ext = dotIdx > 0 ? original.name.slice(dotIdx) : '.md';
+      const { name, id } = getUniquePath(original.parentId, `${stem} Copy${ext}`, 'file');
+
+      if (storageSource === 'electron' && window.micaDesktop) {
+        try {
+          await window.micaDesktop.writeFile(id, original.content ?? '');
+        } catch (err) {
+          showNotice(
+            'Could not duplicate on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          await writeFileToDisk(diskRootHandle, id, original.content ?? '');
+        } catch (err) {
+          showNotice(
+            'Could not duplicate on disk',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+          return;
+        }
+      }
+
+      setNodes((prev) => [
+        ...prev,
+        {
+          id,
+          name,
+          type: 'file',
+          parentId: original.parentId,
+          content: original.content ?? '',
+          updatedAt: Date.now(),
+        },
+      ]);
+      openFile(id);
+    },
+    [nodesMap, getUniquePath, storageSource, diskRootHandle, openFile, showNotice]
+  );
+
+  // Import local files or full directory tree (works everywhere, including inside iframes!)
+  const handleImportedList = useCallback(
+    async (fileList: FileList, label: string) => {
+      const parsed = await parseImportedFileList(fileList, null);
+      if (parsed.length === 0) {
+        showNotice('No Markdown (.md / .txt) files found in selection.', 'warning');
+        return;
+      }
+
+      if (storageSource === 'electron' && window.micaDesktop) {
+        for (const item of parsed) {
+          try {
+            if (item.type === 'folder') {
+              await window.micaDesktop.createFolder(item.id);
+            } else {
+              await window.micaDesktop.writeFile(item.id, item.content ?? '');
+            }
+          } catch {
+            // continue importing remaining items
+          }
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        for (const item of parsed) {
+          try {
+            if (item.type === 'folder') {
+              await createFolderOnDisk(diskRootHandle, item.id);
+            } else {
+              await writeFileToDisk(diskRootHandle, item.id, item.content ?? '');
+            }
+          } catch {
+            // continue importing remaining items
+          }
+        }
+      }
+
+      setNodes((prev) => {
+        const map = new Map(prev.map((n) => [n.id, n]));
+        parsed.forEach((n) => map.set(n.id, n));
+        return Array.from(map.values());
+      });
+
+      const importedFolders = parsed.filter((n) => n.type === 'folder').map((n) => n.id);
+      if (importedFolders.length > 0) {
+        setExpandedFolders((prev) => {
+          const next = new Set(prev);
+          importedFolders.forEach((f) => next.add(f));
+          return next;
+        });
+      }
+
+      const firstFile = parsed.find((n) => n.type === 'file');
+      if (firstFile) {
+        openFile(firstFile.id);
+      }
+
+      const fileCount = parsed.filter((n) => n.type === 'file').length;
+      showNotice(
+        `Imported ${fileCount} ${fileCount === 1 ? 'note' : 'notes'} from ${label}`,
+        'success'
+      );
+    },
+    [storageSource, diskRootHandle, openFile, showNotice]
+  );
+
+  // Mount real local directory via Electron native dialog OR Browser File System Access API
+  const handleOpenLocalFolder = useCallback(async () => {
+    if (window.micaDesktop?.isDesktop) {
+      try {
+        const payload = await window.micaDesktop.pickFolder();
+        if (payload) {
+          applyDesktopWorkspace(payload, false);
+        }
+      } catch (err) {
+        showNotice(
+          'Could not open local folder',
+          'error',
+          err instanceof Error ? err.message : undefined
+        );
+      }
+      return;
+    }
+
+    if (!canPickLocalDirectory()) {
+      showNotice(
+        'Direct folder sync requires Edge or Chrome on desktop',
+        'info',
+        'You can still import an entire folder from your PC into Mica Notes and export as a .zip anytime.',
+        'Import Folder from PC',
+        () => fallbackFolderInputRef.current?.click()
+      );
+      return;
+    }
+
+    try {
+      const dirHandle = await window.showDirectoryPicker!({
+        id: 'mica-notes-local-folder',
+        mode: 'readwrite',
+        startIn: 'documents',
+      });
+
+      const diskNodes = await readLocalDirectoryRecursive(dirHandle);
+      setDiskRootHandle(dirHandle);
+      setLocalFolderName(dirHandle.name);
+      setStorageSource('disk');
+      setNodes(diskNodes);
+      setDirtyFileIds(new Set());
+      historyRef.current.clear();
+
+      const topFolders = diskNodes
+        .filter((n) => n.type === 'folder' && n.parentId === null)
+        .map((n) => n.id);
+      setExpandedFolders(new Set(topFolders));
+
+      const firstFile = diskNodes.find((n) => n.type === 'file');
+      if (firstFile) {
+        setOpenTabIds([firstFile.id]);
+        setActiveFileId(firstFile.id);
+      } else {
+        setOpenTabIds([]);
+        setActiveFileId(null);
+      }
+
+      const fileCount = diskNodes.filter((n) => n.type === 'file').length;
+      showNotice(
+        `Connected to "${dirHandle.name}"`,
+        'success',
+        `Loaded ${fileCount} local Markdown ${fileCount === 1 ? 'file' : 'files'}. Edits save directly to your machine.`
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return; // User canceled picker
+      }
+      // SecurityError happens inside cross-origin preview iframes
+      showNotice(
+        'Embedded preview blocks direct folder mounting',
+        'info',
+        'Use Import Local Folder to load a full directory from your PC right here, or open the app in a standalone Edge/Chrome tab for live two-way disk sync.',
+        'Import Folder from PC',
+        () => fallbackFolderInputRef.current?.click()
+      );
+    }
+  }, [applyDesktopWorkspace, showNotice]);
+
+  const handleRefreshDisk = useCallback(async () => {
+    if (storageSource === 'electron' && window.micaDesktop) {
+      try {
+        const refreshed = await window.micaDesktop.refreshWorkspace();
+        if (refreshed) {
+          setNodes(refreshed.nodes);
+          setDirtyFileIds(new Set());
+          showNotice(`Refreshed "${refreshed.folderName}" from disk`, 'success');
+        }
+      } catch (err) {
+        showNotice(
+          'Could not refresh local folder',
+          'error',
+          err instanceof Error ? err.message : undefined
+        );
+      }
+      return;
+    }
+
+    if (!diskRootHandle) return;
+    try {
+      const refreshed = await readLocalDirectoryRecursive(diskRootHandle);
+      setNodes(refreshed);
+      setDirtyFileIds(new Set());
+      showNotice(`Refreshed "${diskRootHandle.name}" from disk`, 'success');
+    } catch (err) {
+      showNotice(
+        'Could not refresh local folder',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    }
+  }, [storageSource, diskRootHandle, showNotice]);
+
+  const handleDisconnectDisk = useCallback(() => {
+    if (storageSource === 'electron' && window.micaDesktop) {
+      window.micaDesktop.disconnectFolder().catch(() => {});
+    }
+    const savedBrowserNodes = loadInitialNodes();
+    setDiskRootHandle(null);
+    setLocalFolderName(null);
+    setStorageSource('browser');
+    setNodes(savedBrowserNodes);
+    setDirtyFileIds(new Set());
+    const first = savedBrowserNodes.find((n) => n.type === 'file');
+    setOpenTabIds(first ? [first.id] : []);
+    setActiveFileId(first ? first.id : null);
+    showNotice('Returned to Local Scratchpad', 'info');
+  }, [storageSource, showNotice]);
+
+  const handleExportZip = useCallback(async () => {
+    await exportWorkspaceZip(nodes, localFolderName || 'Mica-Notes');
+    showNotice('Exported workspace folder archive (.zip)', 'success');
+  }, [nodes, localFolderName, showNotice]);
+
+  const handleDownloadFile = useCallback(
+    (fileId: string) => {
+      const target = nodesMap.get(fileId);
+      if (!target || target.type !== 'file') return;
+      downloadSingleFile(target.name, target.content ?? '');
+    },
+    [nodesMap]
+  );
+
+  const deleteDescendantCount = useMemo(() => {
+    if (!deleteTargetNode || deleteTargetNode.type !== 'folder') return 0;
+    const prefix = `${deleteTargetNode.id}/`;
+    return nodes.filter((n) => n.id.startsWith(prefix)).length;
+  }, [deleteTargetNode, nodes]);
+
+  return (
+    <div className="mica-shell flex flex-col h-screen w-screen overflow-hidden text-[#1A1A1A] dark:text-[#F3F3F3]">
+      {/* Hidden fallback folder importer for iframe / restricted environments */}
+      <input
+        ref={fallbackFolderInputRef}
+        type="file"
+        webkitdirectory=""
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            handleImportedList(e.target.files, 'local folder');
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Windows 11 Tabbed Title Bar */}
+      <TitleTabBar
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+        openTabIds={openTabIds}
+        activeFileId={activeFileId}
+        nodesMap={nodesMap}
+        dirtyFileIds={dirtyFileIds}
+        onSelectTab={openFile}
+        onCloseTab={closeTab}
+        onNewNote={handleQuickNewNote}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+        storageSource={storageSource}
+        localFolderName={localFolderName}
+        onOpenLocalFolder={handleOpenLocalFolder}
+      />
+
+      {/* Offline Connectivity Bar (Browser/PWA Mode) */}
+      <OfflineIndicator />
+
+      {/* Non-blocking Windows 11 InfoBar Notification */}
+      {notice && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-4 px-4 py-2 text-[12.5px] border-b shrink-0 ${
+            notice.tone === 'error'
+              ? 'bg-[#FDE7E9] dark:bg-[#442726] border-[#C42B1C]/20 text-[#7A1B12] dark:text-[#FFD6D9]'
+              : notice.tone === 'warning'
+              ? 'bg-[#FFF4CE] dark:bg-[#433519] border-[#9D5D00]/20 text-[#5C3600] dark:text-[#FCE100]'
+              : notice.tone === 'success'
+              ? 'bg-[#DFF6DD] dark:bg-[#1E3A24] border-[#107C10]/20 text-[#0B4F0B] dark:text-[#B8F0B8]'
+              : 'bg-[#EEF5FC] dark:bg-[#1E2E3E] border-[#0067C0]/20 text-[#103E6E] dark:text-[#C4E7FF]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {notice.tone === 'error' || notice.tone === 'warning' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : notice.tone === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <Info className="w-4 h-4 shrink-0" />
+            )}
+            <div className="truncate">
+              <span className="font-semibold">{notice.title}</span>
+              {notice.detail && <span className="ml-2 opacity-90">{notice.detail}</span>}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {notice.actionLabel && notice.onAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = notice.onAction;
+                  setNotice(null);
+                  fn?.();
+                }}
+                className="h-7 px-3 rounded-md text-[12px] font-medium bg-[#0067C0] hover:bg-[#005A9E] dark:bg-[#60CDFF] dark:hover:bg-[#7AD5FF] text-white dark:text-[#141414] whitespace-nowrap cursor-pointer"
+              >
+                {notice.actionLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss message"
+              className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Split Workspace: File Explorer + Editor/Preview */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {sidebarOpen && (
+          <>
+            <FileExplorerSidebar
+              width={sidebarWidth}
+              nodes={nodes}
+              tree={tree}
+              activeFileId={activeFileId}
+              expandedFolders={expandedFolders}
+              onToggleFolder={(folderId) => {
+                setExpandedFolders((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(folderId)) next.delete(folderId);
+                  else next.add(folderId);
+                  return next;
+                });
+              }}
+              onExpandAll={() => {
+                setExpandedFolders(
+                  new Set(nodes.filter((n) => n.type === 'folder').map((n) => n.id))
+                );
+              }}
+              onCollapseAll={() => setExpandedFolders(new Set())}
+              sortMode={sortMode}
+              onChangeSortMode={setSortMode}
+              onSelectFile={openFile}
+              onCreateNode={handleCreateNode}
+              onRenameNode={handleRenameNode}
+              onMoveNode={handleMoveNode}
+              onOpenMoveDialog={setMoveTargetNode}
+              onRequestDelete={setDeleteTargetNode}
+              onTogglePin={handleTogglePin}
+              onDuplicateFile={handleDuplicateFile}
+              onDownloadFile={handleDownloadFile}
+              onImportFiles={(files) => handleImportedList(files, 'files')}
+              onImportFolder={(files) => handleImportedList(files, 'local folder')}
+              onExportZip={handleExportZip}
+              storageSource={storageSource}
+              localFolderName={localFolderName}
+              onRefreshDisk={handleRefreshDisk}
+              onDisconnectDisk={handleDisconnectDisk}
+              activeLabelFilter={activeLabelFilter}
+              onChangeLabelFilter={setActiveLabelFilter}
+              onRenameLabel={handleRenameLabel}
+              onDeleteLabel={handleDeleteLabel}
+              onManageNodeLabels={handleManageNodeLabels}
+              mindmapOpen={mindmapOpen}
+              onToggleMindmap={handleToggleMindmap}
+              flowchartOpen={flowchartOpen}
+              onToggleFlowchart={handleToggleFlowchart}
+            />
+
+            {/* Sidebar Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize File Explorer sidebar"
+              onMouseDown={() => setDraggingSidebar(true)}
+              onDoubleClick={() => setSidebarWidth(272)}
+              className={`w-1 -ml-[2px] z-10 cursor-col-resize shrink-0 transition-colors ${
+                draggingSidebar
+                  ? 'bg-[#0067C0]/40 dark:bg-[#60CDFF]/40'
+                  : 'hover:bg-[#0067C0]/25 dark:hover:bg-[#60CDFF]/25'
+              }`}
+            />
+          </>
+        )}
+
+        {/* Active Document, Flowchart, or Mindmap Column */}
+        <main className="flex flex-col flex-1 min-w-0 min-h-0">
+          {flowchartOpen ? (
+            <FlowchartView
+              documents={flowchartDocs}
+              activeDocId={activeFlowchartId}
+              workspaceNodes={nodes}
+              onUpdateDocument={handleUpdateFlowchartDoc}
+              onSelectDocument={setActiveFlowchartId}
+              onCreateDocument={handleCreateFlowchartDoc}
+              onRenameDocument={handleRenameFlowchartDoc}
+              onDeleteDocument={handleDeleteFlowchartDoc}
+              onOpenNote={openFile}
+              onCreateNoteFromShape={handleCreateNoteFromFlowchartShape}
+              onCloseFlowchart={() => setFlowchartOpen(false)}
+            />
+          ) : mindmapOpen ? (
+            <MindmapView
+              workspaceNodes={nodes}
+              activeFileId={activeFileId}
+              selectedLabels={mindmapSelectedLabels}
+              onChangeSelectedLabels={setMindmapSelectedLabels}
+              onOpenNote={openFile}
+              onCreateAndOpenTarget={(target) => handleOpenWikiLink(target)}
+              onCloseMindmap={() => setMindmapOpen(false)}
+            />
+          ) : (
+            <>
+              <FormatToolbar
+                activeFile={activeFile}
+                rootLabel={localFolderName || 'Local Workspace'}
+                isDirty={activeFile ? dirtyFileIds.has(activeFile.id) : false}
+                canUndo={canUndo}
+                canRedo={canRedo}
+                viewMode={viewMode}
+                syncScroll={syncScroll}
+                outlineOpen={outlineOpen}
+                backlinksOpen={backlinksOpen}
+                backlinksCount={activeFileBacklinksCount}
+                mindmapOpen={mindmapOpen}
+                flowchartOpen={flowchartOpen}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onFormat={handleFormatAction}
+                onChangeViewMode={setViewMode}
+                onToggleSyncScroll={() => setSyncScroll((prev) => !prev)}
+                onToggleOutline={() => setOutlineOpen((prev) => !prev)}
+                onToggleBacklinks={() => setBacklinksOpen((prev) => !prev)}
+                onToggleMindmap={handleToggleMindmap}
+                onToggleFlowchart={handleToggleFlowchart}
+                onSaveNow={handleSaveNow}
+                onDownloadActive={() => activeFile && handleDownloadFile(activeFile.id)}
+                onRenameActive={(newName) => activeFile && handleRenameNode(activeFile.id, newName)}
+                onOpenMathEditor={handleOpenMathEditor}
+                onOpenLinkEditor={handleOpenLinkEditor}
+                onOpenNoteLinkDialog={handleOpenNoteLinkDialog}
+              />
+
+              {activeFile && (
+                <NoteLabelsBar
+                  labels={activeFileLabels}
+                  allWorkspaceLabels={allWorkspaceLabels}
+                  activeFilterLabel={activeLabelFilter}
+                  onUpdateLabels={handleUpdateActiveLabels}
+                  onFilterByLabel={handleToggleLabelFilter}
+                  focusRequestTick={labelFocusTick}
+                />
+              )}
+
+              <MarkdownWorkspace
+                activeFile={activeFile}
+                workspaceNodes={nodes}
+                viewMode={viewMode}
+                splitRatio={splitRatio}
+                onChangeSplitRatio={setSplitRatio}
+                syncScroll={syncScroll}
+                outlineOpen={outlineOpen}
+                backlinksOpen={backlinksOpen}
+                editorRef={editorRef}
+                onChangeContent={(val) => updateActiveContent(val, true)}
+                onCursorChange={setCursorPos}
+                onFormatShortcut={handleFormatAction}
+                onSaveShortcut={handleSaveNow}
+                onUndoShortcut={handleUndo}
+                onRedoShortcut={handleRedo}
+                onCreateFirstNote={handleQuickNewNote}
+                onOpenLocalFolder={handleOpenLocalFolder}
+                onOpenWikiLink={handleOpenWikiLink}
+                onJumpToNoteLine={handleJumpToNoteLine}
+                onLinkUnlinkedMention={handleLinkUnlinkedMention}
+              />
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Quiet Windows 11 Notepad Document Metrics Footer */}
+      <footer className="flex items-center justify-between gap-4 h-7 px-3.5 border-t border-black/[0.07] dark:border-white/[0.07] bg-[#F3F3F5] dark:bg-[#1E1E20] text-[11.5px] text-[#5C5C5C] dark:text-[#9E9E9E] select-none shrink-0 tabular-nums">
+        <div className="flex items-center gap-2 min-w-0 truncate">
+          {activeFile ? (
+            <>
+              <span>
+                Ln {docStats.line}, Col {docStats.col}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{docStats.words} words</span>
+              <span aria-hidden="true">·</span>
+              <span>{docStats.chars} characters</span>
+              <span aria-hidden="true" className="hidden sm:inline">
+                ·
+              </span>
+              <span className="hidden sm:inline">{docStats.readingMinutes} min read</span>
+            </>
+          ) : (
+            <span>Ready</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span>
+            {(storageSource === 'disk' || storageSource === 'electron') && localFolderName
+              ? `Local Disk (${localFolderName})`
+              : 'Browser Storage'}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>UTF-8</span>
+          <span aria-hidden="true">·</span>
+          <span>Markdown</span>
+        </div>
+      </footer>
+
+      {/* Modal Dialogs */}
+      {moveTargetNode && (
+        <MoveNodeDialog
+          node={moveTargetNode}
+          allNodes={nodes}
+          rootLabel={localFolderName || 'Local Workspace'}
+          onConfirm={(targetFolderId) => {
+            const id = moveTargetNode.id;
+            setMoveTargetNode(null);
+            handleMoveNode(id, targetFolderId);
+          }}
+          onCancel={() => setMoveTargetNode(null)}
+        />
+      )}
+
+      {deleteTargetNode && (
+        <DeleteConfirmDialog
+          node={deleteTargetNode}
+          descendantCount={deleteDescendantCount}
+          isDiskBacked={storageSource === 'disk' || storageSource === 'electron'}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setDeleteTargetNode(null)}
+        />
+      )}
+
+      {mathModalState?.open && (
+        <MathEditorDialog
+          initialLatex={mathModalState.initialLatex}
+          initialDisplayMode={mathModalState.initialDisplayMode}
+          onInsert={handleInsertMath}
+          onCancel={() => setMathModalState(null)}
+        />
+      )}
+
+      {linkModalState?.open && (
+        <LinkEditorDialog
+          initialTitle={linkModalState.initialTitle}
+          initialUrl={linkModalState.initialUrl}
+          isEditingExisting={linkModalState.isEditingExisting}
+          onInsert={handleInsertLink}
+          onCancel={() => setLinkModalState(null)}
+        />
+      )}
+
+      {noteLinkModalState?.open && (
+        <NoteLinkDialog
+          workspaceNodes={nodes}
+          activeFileId={activeFile?.id ?? null}
+          initialTarget={noteLinkModalState.initialTarget}
+          initialAlias={noteLinkModalState.initialAlias}
+          onInsert={handleInsertNoteLink}
+          onCancel={() => setNoteLinkModalState(null)}
+        />
+      )}
+    </div>
+  );
+}

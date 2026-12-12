@@ -1,0 +1,42 @@
+appId: com.micanotes.desktop
+productName: Mica Notes
+copyright: Copyright © 2026 Mica Notes
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - build/icon.png
+  - package.json
+
+fileAssociations:
+  - ext: md
+    name: Markdown Document
+    description: Markdown Note
+    role: Editor
+  - ext: markdown
+    name: Markdown Document
+    description: Markdown Note
+    role: Editor
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.png
+  artifactName: "${productName}-${version}-${arch}-${target}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Mica Notes

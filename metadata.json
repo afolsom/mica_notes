@@ -1,0 +1,6 @@
+{
+  "name": "Mica Notes",
+  "description": "A Windows 11 Markdown notes studio for organizing local files and folders with live preview and formatting tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

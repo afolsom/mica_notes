@@ -1,0 +1,1070 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+    --mica-base: #f3f3f3;
+    --mica-alt: #ebebee;
+    --surface-primary: #ffffff;
+    --surface-secondary: #f9f9fb;
+    --surface-hover: rgba(0, 0, 0, 0.04);
+    --surface-active: rgba(0, 0, 0, 0.06);
+    --stroke-hairline: rgba(0, 0, 0, 0.075);
+    --stroke-strong: rgba(0, 0, 0, 0.14);
+    --accent: #0067c0;
+    --accent-hover: #005a9e;
+    --text-primary: #1a1a1a;
+    --text-secondary: #5c5c5c;
+    --text-muted: #767676;
+
+    --hl-keyword: #af00db;
+    --hl-string: #a31515;
+    --hl-comment: #008000;
+    --hl-number: #098658;
+    --hl-function: #795e26;
+    --hl-type: #267f99;
+    --hl-property: #001080;
+    --hl-tag: #800000;
+    --hl-operator: #383a42;
+    --hl-meta: #0067c0;
+  }
+
+  .dark {
+    --mica-base: #202020;
+    --mica-alt: #1a1a1d;
+    --surface-primary: #272727;
+    --surface-secondary: #242426;
+    --surface-hover: rgba(255, 255, 255, 0.055);
+    --surface-active: rgba(255, 255, 255, 0.085);
+    --stroke-hairline: rgba(255, 255, 255, 0.075);
+    --stroke-strong: rgba(255, 255, 255, 0.14);
+    --accent: #60cdff;
+    --accent-hover: #7ad5ff;
+    --text-primary: #f3f3f3;
+    --text-secondary: #b4b4b4;
+    --text-muted: #8a8a8a;
+
+    --hl-keyword: #c586c0;
+    --hl-string: #ce9178;
+    --hl-comment: #6a9955;
+    --hl-number: #b5cea8;
+    --hl-function: #dcdcaa;
+    --hl-type: #4ec9b0;
+    --hl-property: #9cdcfe;
+    --hl-tag: #569cd6;
+    --hl-operator: #d4d4d4;
+    --hl-meta: #60cdff;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+
+  /* Subtle Windows 11 Mica ambient tint */
+  .mica-shell {
+    background-color: var(--mica-base);
+    background-image:
+      radial-gradient(ellipse 80% 50% at 15% 0%, rgba(0, 103, 192, 0.045), transparent 65%),
+      radial-gradient(ellipse 60% 45% at 88% 100%, rgba(96, 205, 255, 0.04), transparent 60%);
+  }
+
+  .dark .mica-shell {
+    background-color: var(--mica-base);
+    background-image:
+      radial-gradient(ellipse 80% 50% at 15% 0%, rgba(96, 205, 255, 0.055), transparent 65%),
+      radial-gradient(ellipse 60% 45% at 88% 100%, rgba(0, 103, 192, 0.06), transparent 60%);
+  }
+
+  /* Fluent 2 ultra-slim scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(120, 120, 128, 0.3) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(120, 120, 128, 0.28);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(120, 120, 128, 0.48);
+  }
+}
+
+/* Crisp Markdown Preview Prose Styling */
+.md-preview {
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.72;
+  max-width: 72ch;
+}
+
+.md-preview > *:first-child {
+  margin-top: 0;
+}
+
+.md-preview h1 {
+  font-size: 1.95rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.24;
+  margin-top: 1.8rem;
+  margin-bottom: 0.9rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--stroke-hairline);
+  text-wrap: balance;
+}
+
+.md-preview h2 {
+  font-size: 1.4rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  margin-top: 1.75rem;
+  margin-bottom: 0.7rem;
+  text-wrap: balance;
+}
+
+.md-preview h3 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.35;
+  margin-top: 1.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.md-preview h4,
+.md-preview h5,
+.md-preview h6 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-top: 1.2rem;
+  margin-bottom: 0.4rem;
+  color: var(--text-secondary);
+}
+
+.md-preview p {
+  margin-top: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.md-preview a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition: opacity 150ms ease;
+}
+
+.md-preview a:hover {
+  opacity: 0.82;
+}
+
+.md-preview strong {
+  font-weight: 650;
+}
+
+.md-preview ul {
+  list-style-type: disc;
+  padding-left: 1.45rem;
+  margin: 0.75rem 0;
+}
+
+.md-preview ol {
+  list-style-type: decimal;
+  padding-left: 1.45rem;
+  margin: 0.75rem 0;
+}
+
+.md-preview ul.contains-task-list {
+  list-style-type: none;
+  padding-left: 0.15rem;
+}
+
+.md-preview li {
+  margin: 0.32rem 0;
+}
+
+.md-preview li.task-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.md-preview li.task-list-item input[type="checkbox"] {
+  margin-top: 0.32rem;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.md-preview blockquote {
+  margin: 1.1rem 0;
+  padding: 0.85rem 1.15rem;
+  background-color: var(--surface-secondary);
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 8px;
+  color: var(--text-secondary);
+}
+
+.md-preview blockquote p:first-child {
+  margin-top: 0;
+}
+
+.md-preview blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.md-preview hr {
+  border: 0;
+  border-top: 1px solid var(--stroke-hairline);
+  margin: 1.75rem 0;
+}
+
+.md-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+}
+
+.md-preview :not(pre) > code {
+  background-color: var(--surface-hover);
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 5px;
+  padding: 0.12rem 0.38rem;
+}
+
+.md-preview pre {
+  margin: 1.1rem 0;
+  padding: 1rem 1.1rem;
+  background-color: var(--surface-secondary);
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 8px;
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.md-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.2rem 0;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.md-preview th,
+.md-preview td {
+  padding: 0.6rem 0.85rem;
+  border-bottom: 1px solid var(--stroke-hairline);
+  border-right: 1px solid var(--stroke-hairline);
+  text-align: left;
+}
+
+.md-preview th:last-child,
+.md-preview td:last-child {
+  border-right: none;
+}
+
+.md-preview tr:last-child td {
+  border-bottom: none;
+}
+
+.md-preview thead th {
+  background-color: var(--surface-secondary);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.md-preview img {
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--stroke-hairline);
+  margin: 1rem 0;
+}
+
+.editor-textarea {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  tab-size: 2;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.desktop-drag-region {
+  -webkit-app-region: drag;
+}
+
+.desktop-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Hybrid Live Preview Editor (CodeMirror 6) */
+.cm-hybrid-host .cm-editor {
+  min-height: 100%;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 15.5px;
+  line-height: 1.75;
+}
+
+.cm-hybrid-host .cm-editor.cm-focused {
+  outline: none;
+}
+
+.cm-hybrid-host .cm-scroller {
+  overflow: visible;
+  font-family: inherit;
+}
+
+.cm-hybrid-host .cm-content {
+  max-width: 74ch;
+  margin: 0 auto;
+  padding: 2rem 2.25rem 6rem;
+  caret-color: var(--accent);
+}
+
+.cm-hybrid-host .cm-line {
+  padding: 1px 0;
+}
+
+.cm-hybrid-host .cm-cursor,
+.cm-hybrid-host .cm-dropCursor {
+  border-left-color: var(--accent);
+  border-left-width: 2px;
+}
+
+.cm-hybrid-host .cm-selectionBackground,
+.cm-hybrid-host .cm-editor ::selection {
+  background-color: rgba(0, 103, 192, 0.18) !important;
+}
+
+.dark .cm-hybrid-host .cm-selectionBackground,
+.dark .cm-hybrid-host .cm-editor ::selection {
+  background-color: rgba(96, 205, 255, 0.24) !important;
+}
+
+.cm-hybrid-host .cm-placeholder {
+  color: var(--text-muted);
+}
+
+/* Headings inside Hybrid Live Editor */
+.cm-hybrid-host .cm-live-h1 {
+  font-size: 1.95rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.28;
+  padding-top: 0.75rem;
+  padding-bottom: 0.55rem;
+  margin-bottom: 0.35rem;
+  border-bottom: 1px solid var(--stroke-hairline);
+}
+
+.cm-hybrid-host .cm-live-h2 {
+  font-size: 1.42rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.32;
+  padding-top: 0.9rem;
+  padding-bottom: 0.25rem;
+}
+
+.cm-hybrid-host .cm-live-h3 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.38;
+  padding-top: 0.65rem;
+  padding-bottom: 0.15rem;
+}
+
+.cm-hybrid-host .cm-live-h4 {
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding-top: 0.5rem;
+}
+
+/* Inline emphasis, code, links, muted revealed syntax */
+.cm-hybrid-host .cm-live-syntax-muted {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  font-weight: 400;
+  opacity: 0.68;
+}
+
+.cm-hybrid-host .cm-live-strong {
+  font-weight: 680;
+}
+
+.cm-hybrid-host .cm-live-em {
+  font-style: italic;
+}
+
+.cm-hybrid-host .cm-live-strike {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.cm-hybrid-host .cm-live-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background-color: var(--surface-hover);
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 5px;
+  padding: 0.08rem 0.36rem;
+}
+
+.cm-hybrid-host .cm-live-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.cm-hybrid-host .cm-live-link:hover {
+  opacity: 0.85;
+  background-color: var(--surface-hover);
+}
+
+.cm-hybrid-host .cm-live-link-invalid {
+  color: var(--text-muted);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: text;
+}
+
+/* [[WikiLinks]] Backlink Styling (Live Hybrid + Preview) */
+.cm-hybrid-host .cm-live-wikilink,
+.md-preview a.md-wikilink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(0, 103, 192, 0.38);
+  padding: 0 0.22rem;
+  border-radius: 4px;
+  background-color: rgba(0, 103, 192, 0.06);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.dark .cm-hybrid-host .cm-live-wikilink,
+.dark .md-preview a.md-wikilink {
+  border-bottom-color: rgba(96, 205, 255, 0.4);
+  background-color: rgba(96, 205, 255, 0.08);
+}
+
+.cm-hybrid-host .cm-live-wikilink:hover,
+.md-preview a.md-wikilink:hover {
+  background-color: rgba(0, 103, 192, 0.13);
+  border-bottom-color: var(--accent);
+  opacity: 1;
+}
+
+.dark .cm-hybrid-host .cm-live-wikilink:hover,
+.dark .md-preview a.md-wikilink:hover {
+  background-color: rgba(96, 205, 255, 0.16);
+}
+
+.cm-hybrid-host .cm-live-wikilink.cm-live-wikilink-unresolved,
+.md-preview a.md-wikilink.md-wikilink-unresolved {
+  color: var(--text-secondary);
+  border-bottom-style: dashed;
+  border-bottom-color: var(--stroke-strong);
+  background-color: var(--surface-hover);
+}
+
+.cm-hybrid-host .cm-live-wikilink.cm-live-wikilink-unresolved:hover,
+.md-preview a.md-wikilink.md-wikilink-unresolved:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.cm-hybrid-host .cm-live-wikilink-icon {
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.cm-hybrid-host .cm-live-wikilink-source {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.cm-hybrid-host .cm-live-wikilink-source.is-unresolved {
+  color: var(--text-secondary);
+}
+
+/* Lists & interactive checkboxes */
+.cm-hybrid-host .cm-live-bullet {
+  display: inline-block;
+  width: 1.15rem;
+  color: var(--accent);
+  font-weight: 700;
+  text-align: center;
+  user-select: none;
+}
+
+.cm-hybrid-host .cm-live-list-mark {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-hybrid-host .cm-live-checkbox-wrap {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-right: 0.25rem;
+}
+
+.cm-hybrid-host .cm-live-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.cm-hybrid-host .cm-live-task-done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+/* Blockquote surface (clean hairline box, no thick left bar) */
+.cm-hybrid-host .cm-live-quote-line {
+  background-color: var(--surface-secondary);
+  color: var(--text-secondary);
+  padding-left: 1rem;
+  padding-right: 1rem;
+  border-left: 1px solid var(--stroke-hairline);
+  border-right: 1px solid var(--stroke-hairline);
+}
+
+.cm-hybrid-host .cm-live-quote-start {
+  border-top: 1px solid var(--stroke-hairline);
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+  padding-top: 0.55rem;
+  margin-top: 0.35rem;
+}
+
+.cm-hybrid-host .cm-live-quote-end {
+  border-bottom: 1px solid var(--stroke-hairline);
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+  padding-bottom: 0.55rem;
+  margin-bottom: 0.35rem;
+}
+
+/* Fenced code blocks */
+.cm-hybrid-host .cm-live-codeblock-line {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.6;
+  background-color: var(--surface-secondary);
+  padding-left: 1rem;
+  padding-right: 1rem;
+  border-left: 1px solid var(--stroke-hairline);
+  border-right: 1px solid var(--stroke-hairline);
+}
+
+.cm-hybrid-host .cm-live-codeblock-start {
+  border-top: 1px solid var(--stroke-hairline);
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+  padding-top: 0.45rem;
+  margin-top: 0.4rem;
+}
+
+.cm-hybrid-host .cm-live-codeblock-end {
+  border-bottom: 1px solid var(--stroke-hairline);
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+  padding-bottom: 0.55rem;
+  margin-bottom: 0.4rem;
+}
+
+.cm-hybrid-host .cm-live-codeblock-closing-hidden {
+  line-height: 0.4;
+  padding-top: 0;
+  padding-bottom: 0.35rem;
+}
+
+.cm-hybrid-host .cm-live-code-lang {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+/* Horizontal Rule */
+.cm-hybrid-host .cm-live-hr {
+  display: block;
+  height: 1px;
+  width: 100%;
+  background-color: var(--stroke-hairline);
+  margin: 0.85rem 0;
+}
+
+.cm-hybrid-host .cm-live-frontmatter-collapsed {
+  display: block;
+  height: 0;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+}
+
+.cm-hybrid-host .cm-live-frontmatter-line {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  background-color: var(--surface-secondary);
+  padding-left: 1rem;
+  padding-right: 1rem;
+  border-left: 1px solid var(--stroke-hairline);
+  border-right: 1px solid var(--stroke-hairline);
+}
+
+/* Interactive Visual GFM Table Widget & Table Source Editing */
+.cm-hybrid-host .cm-live-table-wrap {
+  margin: 0.75rem 0;
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: var(--surface-primary);
+  transition: border-color 150ms ease;
+}
+
+.cm-hybrid-host .cm-live-table-wrap:hover,
+.cm-hybrid-host .cm-live-table-wrap.is-table-editing {
+  border-color: var(--stroke-strong);
+}
+
+.cm-hybrid-host .cm-live-table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  background-color: var(--surface-secondary);
+  border-bottom: 1px solid var(--stroke-hairline);
+  overflow-x: auto;
+  scrollbar-width: none;
+  user-select: none;
+}
+
+.cm-hybrid-host .cm-live-table-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.cm-hybrid-host .cm-live-table-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.cm-hybrid-host .cm-live-table-btn,
+.cm-hybrid-host .cm-live-table-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.28rem;
+  height: 25px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.cm-hybrid-host .cm-live-table-btn {
+  padding: 0 0.48rem;
+}
+
+.cm-hybrid-host .cm-live-table-icon-btn {
+  width: 25px;
+  padding: 0;
+}
+
+.cm-hybrid-host .cm-live-table-btn:hover:not(:disabled),
+.cm-hybrid-host .cm-live-table-icon-btn:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.cm-hybrid-host .cm-live-table-btn:disabled,
+.cm-hybrid-host .cm-live-table-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.cm-hybrid-host .cm-live-table-icon-btn.is-active {
+  background-color: rgba(0, 103, 192, 0.12);
+  color: var(--accent);
+}
+
+.dark .cm-hybrid-host .cm-live-table-icon-btn.is-active {
+  background-color: rgba(96, 205, 255, 0.16);
+}
+
+.cm-hybrid-host .cm-live-table-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 0.15rem;
+  background-color: var(--stroke-hairline);
+  flex-shrink: 0;
+}
+
+.cm-hybrid-host .cm-live-table-scroll {
+  overflow-x: auto;
+}
+
+.cm-hybrid-host .cm-live-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--surface-primary);
+}
+
+.cm-hybrid-host .cm-live-table th,
+.cm-hybrid-host .cm-live-table td {
+  padding: 0;
+  min-width: 96px;
+  border-bottom: 1px solid var(--stroke-hairline);
+  border-right: 1px solid var(--stroke-hairline);
+  vertical-align: top;
+  transition: background-color 120ms ease;
+}
+
+.cm-hybrid-host .cm-live-table th:last-child,
+.cm-hybrid-host .cm-live-table td:last-child {
+  border-right: none;
+}
+
+.cm-hybrid-host .cm-live-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.cm-hybrid-host .cm-live-table thead th {
+  background-color: var(--surface-secondary);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cm-hybrid-host .cm-live-table td.is-active-col {
+  background-color: rgba(0, 103, 192, 0.025);
+}
+
+.dark .cm-hybrid-host .cm-live-table td.is-active-col {
+  background-color: rgba(96, 205, 255, 0.035);
+}
+
+.cm-hybrid-host .cm-live-table th.is-active-cell,
+.cm-hybrid-host .cm-live-table td.is-active-cell {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  background-color: var(--surface-primary);
+}
+
+.cm-hybrid-host .cm-live-table-cell-editor {
+  min-height: 1.55em;
+  padding: 0.5rem 0.75rem;
+  outline: none;
+  cursor: text;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.cm-hybrid-host .cm-live-table-cell-editor:focus:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.cm-hybrid-host .cm-live-table code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background-color: var(--surface-hover);
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 4px;
+  padding: 0.08rem 0.3rem;
+}
+
+.cm-hybrid-host .cm-live-table-source-line {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background-color: var(--surface-secondary);
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+}
+
+/* Inline Image Widget */
+.cm-hybrid-host .cm-live-image-wrap {
+  display: inline-block;
+  margin: 0.5rem 0;
+  cursor: pointer;
+}
+
+.cm-hybrid-host .cm-live-image {
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 8px;
+  border: 1px solid var(--stroke-hairline);
+}
+
+.cm-hybrid-host .cm-live-image-fallback {
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  border: 1px dashed var(--stroke-strong);
+  background-color: var(--surface-secondary);
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* LaTeX KaTeX Math Rendering (Hybrid Live Editor + Preview) */
+.cm-hybrid-host .cm-live-math-inline {
+  display: inline-block;
+  padding: 0.05rem 0.25rem;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.cm-hybrid-host .cm-live-math-inline:hover {
+  background-color: var(--surface-hover);
+}
+
+.cm-hybrid-host .cm-live-math-block {
+  display: block;
+  margin: 0.75rem 0;
+  padding: 0.85rem 1rem;
+  border-radius: 8px;
+  background-color: var(--surface-secondary);
+  border: 1px solid var(--stroke-hairline);
+  overflow-x: auto;
+  cursor: pointer;
+  transition: border-color 140ms ease;
+}
+
+.cm-hybrid-host .cm-live-math-block:hover {
+  border-color: var(--stroke-strong);
+}
+
+.cm-hybrid-host .cm-live-math-block .katex-display,
+.md-preview .katex-display {
+  margin: 0.25rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+.md-preview .katex-display {
+  margin: 1rem 0;
+  padding: 0.85rem 1rem;
+  border-radius: 8px;
+  background-color: var(--surface-secondary);
+  border: 1px solid var(--stroke-hairline);
+}
+
+.cm-hybrid-host .cm-live-math-source {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  color: var(--accent);
+}
+
+.cm-hybrid-host .cm-live-math-block-line {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.6;
+  background-color: var(--surface-secondary);
+  padding-left: 1rem;
+  padding-right: 1rem;
+  border-left: 1px solid var(--stroke-hairline);
+  border-right: 1px solid var(--stroke-hairline);
+}
+
+/* Interactive Code Block Header (Language Selector + Copy) */
+.cm-hybrid-host .cm-live-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.35rem;
+  border-bottom: 1px solid var(--stroke-hairline);
+  user-select: none;
+}
+
+.cm-hybrid-host .cm-live-code-select {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background-color: var(--surface-primary);
+  border: 1px solid var(--stroke-hairline);
+  border-radius: 5px;
+  padding: 0.15rem 0.45rem;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.cm-hybrid-host .cm-live-code-select:hover,
+.cm-hybrid-host .cm-live-code-select:focus {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.cm-hybrid-host .cm-live-code-copy {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 0.12rem 0.5rem;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.cm-hybrid-host .cm-live-code-copy:hover {
+  background-color: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.cm-hybrid-host .cm-live-code-copy.is-copied {
+  color: #16a34a;
+}
+
+/* Syntax Highlighting for Split & Preview Panes (rehype-highlight / highlight.js) */
+.md-preview .hljs-keyword,
+.md-preview .hljs-selector-tag,
+.md-preview .hljs-literal {
+  color: var(--hl-keyword);
+  font-weight: 500;
+}
+
+.md-preview .hljs-string,
+.md-preview .hljs-regexp,
+.md-preview .hljs-addition {
+  color: var(--hl-string);
+}
+
+.md-preview .hljs-comment,
+.md-preview .hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+.md-preview .hljs-number,
+.md-preview .hljs-symbol,
+.md-preview .hljs-bullet {
+  color: var(--hl-number);
+}
+
+.md-preview .hljs-title,
+.md-preview .hljs-title\.function_,
+.md-preview .hljs-section {
+  color: var(--hl-function);
+}
+
+.md-preview .hljs-type,
+.md-preview .hljs-title\.class_,
+.md-preview .hljs-built_in {
+  color: var(--hl-type);
+}
+
+.md-preview .hljs-attr,
+.md-preview .hljs-attribute,
+.md-preview .hljs-property,
+.md-preview .hljs-variable {
+  color: var(--hl-property);
+}
+
+.md-preview .hljs-name,
+.md-preview .hljs-tag {
+  color: var(--hl-tag);
+}
+
+.md-preview .hljs-meta,
+.md-preview .hljs-doctag {
+  color: var(--hl-meta);
+}
+
+.md-preview .hljs-deletion {
+  color: #c42b1c;
+}
+
+/* Interactive Mindmap Canvas */
+.mindmap-grid-surface {
+  background-color: #fbfbfd;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.11) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.dark .mindmap-grid-surface {
+  background-color: #202022;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.11) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.mindmap-node-label {
+  paint-order: stroke;
+  stroke: #fbfbfd;
+  stroke-width: 4px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.dark .mindmap-node-label {
+  stroke: #202022;
+}

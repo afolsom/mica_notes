@@ -7,9 +7,15 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   const isElectronBuild = process.env.ELECTRON_BUILD === 'true';
+  const rawBase = process.env.VITE_BASE_PATH?.trim();
+  const normalizedWebBase = rawBase
+    ? `${rawBase.startsWith('/') ? rawBase : `/${rawBase}`}${rawBase.endsWith('/') ? '' : '/'}`
+    : '/';
+  const basePath = isElectronBuild ? './' : normalizedWebBase;
+  const assetPrefix = isElectronBuild ? './' : normalizedWebBase;
 
   return {
-    base: isElectronBuild ? './' : '/',
+    base: basePath,
     plugins: [
       react(),
       tailwindcss(),
@@ -23,7 +29,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: isElectronBuild ? './' : normalizedWebBase,
           name: 'Mica Notes',
           short_name: 'Mica Notes',
           description:
@@ -31,23 +37,23 @@ export default defineConfig(() => {
           theme_color: '#0067C0',
           background_color: '#F3F3F3',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: isElectronBuild ? './' : normalizedWebBase,
+          scope: isElectronBuild ? './' : normalizedWebBase,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${assetPrefix}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${assetPrefix}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${assetPrefix}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

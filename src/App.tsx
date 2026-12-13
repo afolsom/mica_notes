@@ -83,6 +83,12 @@ import {
 } from './utils/markdownUtils';
 import { extractNoteLabels, setMarkdownLabels } from './utils/frontmatterUtils';
 import {
+  applyTemplateToMarkdown,
+  isTemplateNote,
+  TEMPLATE_LABEL,
+  TemplateApplyMode,
+} from './utils/templateUtils';
+import {
   createEmptyFlowchart,
   loadFlowcharts,
   rewriteFlowchartLinkedNoteIds,
@@ -566,10 +572,21 @@ export default function App() {
         }
       }
     }
+    if (!seen.has(TEMPLATE_LABEL)) {
+      seen.set(TEMPLATE_LABEL, TEMPLATE_LABEL);
+    }
     return Array.from(seen.values()).sort((a, b) =>
       a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
     );
   }, [nodes]);
+
+  const templateNotes = useMemo(
+    () =>
+      nodes
+        .filter(isTemplateNote)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })),
+    [nodes]
+  );
 
   const visiblePaneFileIds = useMemo(() => {
     const set = new Set<string>();
@@ -1004,6 +1021,52 @@ export default function App() {
       updateActiveContent(nextContent, true);
     },
     [activeFile, updateActiveContent]
+  );
+
+  const handleMarkActiveAsTemplate = useCallback(() => {
+    if (!activeFile) return;
+    const currentLabels = extractNoteLabels(activeFile.content ?? '');
+    if (currentLabels.some((l) => l.toLowerCase() === TEMPLATE_LABEL)) return;
+    const nextContent = setMarkdownLabels(activeFile.content ?? '', [
+      ...currentLabels,
+      TEMPLATE_LABEL,
+    ]);
+    updateActiveContent(nextContent, true);
+    showNotice(
+      `Marked "${getNoteStem(activeFile.name)}" as a template`,
+      'success',
+      'It is now available in the Templates list for other notes.'
+    );
+  }, [activeFile, updateActiveContent, showNotice]);
+
+  const handleApplyTemplate = useCallback(
+    (templateNode: WorkspaceNode, mode: TemplateApplyMode) => {
+      if (!activeFile) return;
+      const currentVal = activeFile.content ?? '';
+      const sel = getActiveEditor()?.getSelection() ?? {
+        start: currentVal.length,
+        end: currentVal.length,
+      };
+      const result = applyTemplateToMarkdown(
+        currentVal,
+        templateNode.content ?? '',
+        mode,
+        sel.start,
+        sel.end
+      );
+      updateActiveContent(result.value, true);
+
+      window.requestAnimationFrame(() => {
+        getActiveEditor()?.setSelection(result.cursorPos, result.cursorPos);
+        setCursorPos(result.cursorPos);
+      });
+
+      showNotice(
+        `Applied template "${getNoteStem(templateNode.name)}"`,
+        'success'
+      );
+    },
+    [activeFile, getActiveEditor, updateActiveContent, showNotice]
   );
 
   const handleToggleLabelFilter = useCallback((label: string) => {
@@ -2713,11 +2776,15 @@ export default function App() {
 
               {activeFile && (
                 <NoteLabelsBar
+                  activeFile={activeFile}
                   labels={activeFileLabels}
                   allWorkspaceLabels={allWorkspaceLabels}
                   activeFilterLabel={activeLabelFilter}
+                  templateNotes={templateNotes}
                   onUpdateLabels={handleUpdateActiveLabels}
                   onFilterByLabel={handleToggleLabelFilter}
+                  onApplyTemplate={handleApplyTemplate}
+                  onMarkActiveAsTemplate={handleMarkActiveAsTemplate}
                   focusRequestTick={labelFocusTick}
                 />
               )}

@@ -1,21 +1,32 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Tag, X } from 'lucide-react';
+import { WorkspaceNode } from '../types/notes';
+import { TemplateApplyMode } from '../utils/templateUtils';
+import { TemplatePickerMenu } from './TemplatePickerMenu';
 
 interface NoteLabelsBarProps {
+  activeFile: WorkspaceNode;
   labels: string[];
   allWorkspaceLabels: string[];
   activeFilterLabel: string | null;
+  templateNotes: WorkspaceNode[];
   onUpdateLabels: (nextLabels: string[]) => void;
   onFilterByLabel: (label: string) => void;
+  onApplyTemplate: (templateNode: WorkspaceNode, mode: TemplateApplyMode) => void;
+  onMarkActiveAsTemplate: () => void;
   focusRequestTick?: number;
 }
 
 export const NoteLabelsBar: React.FC<NoteLabelsBarProps> = ({
+  activeFile,
   labels,
   allWorkspaceLabels,
   activeFilterLabel,
+  templateNotes,
   onUpdateLabels,
   onFilterByLabel,
+  onApplyTemplate,
+  onMarkActiveAsTemplate,
   focusRequestTick = 0,
 }) => {
   const [isAdding, setIsAdding] = useState(false);
@@ -81,12 +92,13 @@ export const NoteLabelsBar: React.FC<NoteLabelsBarProps> = ({
   return (
     <div
       ref={containerRef}
-      className="flex items-center flex-wrap gap-1.5 min-h-9 px-4 py-1.5 bg-[#FAFAFC] dark:bg-[#232325] border-b border-black/[0.06] dark:border-white/[0.06] shrink-0 select-none"
+      className="flex items-center justify-between gap-2 min-h-9 px-4 py-1.5 bg-[#FAFAFC] dark:bg-[#232325] border-b border-black/[0.06] dark:border-white/[0.06] shrink-0 select-none"
     >
-      <div className="flex items-center gap-1.5 text-[12px] text-[#6B6B6B] dark:text-[#9A9A9A] mr-0.5 shrink-0">
-        <Tag className="w-3.5 h-3.5" />
-        <span>Labels</span>
-      </div>
+      <div className="flex items-center flex-wrap gap-1.5 min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-[12px] text-[#6B6B6B] dark:text-[#9A9A9A] mr-0.5 shrink-0">
+          <Tag className="w-3.5 h-3.5" />
+          <span>Labels</span>
+        </div>
 
       {labels.map((label) => {
         const isFiltered = activeFilterLabel?.toLowerCase() === label.toLowerCase();
@@ -215,6 +227,14 @@ export const NoteLabelsBar: React.FC<NoteLabelsBarProps> = ({
           <span>Add label</span>
         </button>
       )}
+      </div>
+
+      <TemplatePickerMenu
+        activeFile={activeFile}
+        templateNotes={templateNotes}
+        onApplyTemplate={onApplyTemplate}
+        onMarkActiveAsTemplate={onMarkActiveAsTemplate}
+      />
     </div>
   );
 };

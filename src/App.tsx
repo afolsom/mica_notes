@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, FolderOpen, Info, X } from 'lucide-react';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { FormatToolbar } from './components/FormatToolbar';
 import type { LinkInsertPayload } from './components/LinkEditorDialog';
-import { MarkdownWorkspace } from './components/MarkdownWorkspace';
+import { MultiPaneWorkspace } from './components/MultiPaneWorkspace';
 import type { MathInsertPayload } from './components/MathEditorDialog';
 import { NoteLabelsBar } from './components/NoteLabelsBar';
 import type { NoteLinkInsertPayload } from './components/NoteLinkDialog';
@@ -36,6 +36,7 @@ import {
   DesktopWorkspacePayload,
   EditorHandle,
   FSADirectoryHandle,
+  PaneLayout,
   SortMode,
   StorageSource,
   ToastNotice,
@@ -97,6 +98,65 @@ interface DiskSessionState {
   folderName: string;
   activeFileId: string | null;
   openTabIds: string[];
+  paneLayout?: PaneLayout;
+  paneFileIds?: Array<string | null>;
+}
+
+function getPaneCount(layout: PaneLayout): number {
+  if (layout === 'single') return 1;
+  if (layout === 'grid') return 4;
+  return 2;
+}
+
+function isValidPaneLayout(value: unknown): value is PaneLayout {
+  return value === 'single' || value === 'vertical' || value === 'horizontal' || value === 'grid';
+}
+
+function normalizePaneSlots(slots: Array<string | null | undefined>): Array<string | null> {
+  return [slots[0] ?? null, slots[1] ?? null, slots[2] ?? null, slots[3] ?? null];
+}
+
+function fillPaneSlots(
+  current: Array<string | null>,
+  targetCount: number,
+  allNodes: WorkspaceNode[],
+  preferredTabIds: string[]
+): Array<string | null> {
+  const next = normalizePaneSlots(current);
+  const existingFileIds = new Set(allNodes.filter((n) => n.type === 'file').map((n) => n.id));
+
+  // Clear stale references
+  for (let i = 0; i < 4; i++) {
+    if (next[i] && !existingFileIds.has(next[i]!)) {
+      next[i] = null;
+    }
+  }
+
+  const used = new Set<string>();
+  for (let i = 0; i < targetCount; i++) {
+    if (next[i]) used.add(next[i]!);
+  }
+
+  const candidates: string[] = [];
+  for (const id of preferredTabIds) {
+    if (existingFileIds.has(id) && !used.has(id) && !candidates.includes(id)) {
+      candidates.push(id);
+    }
+  }
+  for (const node of allNodes) {
+    if (node.type === 'file' && !used.has(node.id) && !candidates.includes(node.id)) {
+      candidates.push(node.id);
+    }
+  }
+
+  let candidateIdx = 0;
+  for (let i = 0; i < targetCount; i++) {
+    if (!next[i] && candidateIdx < candidates.length) {
+      next[i] = candidates[candidateIdx++];
+    }
+  }
+
+  return next;
 }
 
 function loadDiskSession(): DiskSessionState | null {
@@ -111,6 +171,12 @@ function loadDiskSession(): DiskSessionState | null {
       openTabIds: Array.isArray(parsed.openTabIds)
         ? parsed.openTabIds.filter((id): id is string => typeof id === 'string')
         : [],
+      paneLayout: isValidPaneLayout(parsed.paneLayout) ? parsed.paneLayout : undefined,
+      paneFileIds: Array.isArray(parsed.paneFileIds)
+        ? normalizePaneSlots(
+            parsed.paneFileIds.map((id) => (typeof id === 'string' ? id : null))
+          )
+        : undefined,
     };
   } catch {
     return null;
@@ -156,6 +222,7 @@ function loadInitialPrefs() {
       return JSON.parse(raw) as {
         theme?: 'light' | 'dark';
         viewMode?: ViewMode;
+        paneLayout?: PaneLayout;
         splitRatio?: number;
         sidebarWidth?: number;
         sortMode?: SortMode;
@@ -173,6 +240,18 @@ function loadInitialPrefs() {
 export default function App() {
   const initialPrefs = useMemo(() => loadInitialPrefs(), []);
   const initialNodes = useMemo(() => loadInitialNodes(), []);
+  const initialPaneLayout: PaneLayout = isValidPaneLayout(initialPrefs.paneLayout)
+    ? initialPrefs.paneLayout
+    : 'single';
+  const initialPanes = useMemo(() => {
+    const first = initialNodes.find((n) => n.type === 'file')?.id ?? null;
+    return fillPaneSlots(
+      [first, null, null, null],
+      getPaneCount(initialPaneLayout),
+      initialNodes,
+      first ? [first] : []
+    );
+  }, [initialNodes, initialPaneLayout]);
 
   const [nodes, setNodes] = useState<WorkspaceNode[]>(initialNodes);
   const [storageSource, setStorageSource] = useState<StorageSource>('browser');
@@ -181,13 +260,19 @@ export default function App() {
   const [pendingRestoreHandle, setPendingRestoreHandle] = useState<FSADirectoryHandle | null>(null);
   const [reconnectingSavedFolder, setReconnectingSavedFolder] = useState<boolean>(false);
 
+  const [paneLayout, setPaneLayout] = useState<PaneLayout>(initialPaneLayout);
+  const [paneFileIds, setPaneFileIds] = useState<Array<string | null>>(initialPanes);
+  const [activePaneIndex, setActivePaneIndex] = useState<number>(0);
+
   const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
+    const visible = initialPanes
+      .slice(0, getPaneCount(initialPaneLayout))
+      .filter((id): id is string => Boolean(id));
+    if (visible.length > 0) return Array.from(new Set(visible));
     const first = initialNodes.find((n) => n.type === 'file');
     return first ? [first.id] : [];
   });
-  const [activeFileId, setActiveFileId] = useState<string | null>(() => {
-    return initialNodes.find((n) => n.type === 'file')?.id ?? null;
-  });
+  const activeFileId = paneFileIds[activePaneIndex] ?? null;
   const [dirtyFileIds, setDirtyFileIds] = useState<Set<string>>(() => new Set());
 
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
@@ -245,9 +330,22 @@ export default function App() {
 
   const historyRef = useRef<Map<string, HistoryEntry>>(new Map());
   const [, forceHistoryTick] = useState(0);
-  const editorRef = useRef<EditorHandle | null>(null);
+  const paneEditorRef0 = useRef<EditorHandle | null>(null);
+  const paneEditorRef1 = useRef<EditorHandle | null>(null);
+  const paneEditorRef2 = useRef<EditorHandle | null>(null);
+  const paneEditorRef3 = useRef<EditorHandle | null>(null);
+  const paneEditorRefs = useMemo(
+    () => [paneEditorRef0, paneEditorRef1, paneEditorRef2, paneEditorRef3],
+    []
+  );
+  const activePaneIndexRef = useRef<number>(activePaneIndex);
+  activePaneIndexRef.current = activePaneIndex;
+  const getActiveEditor = useCallback(
+    () => paneEditorRefs[activePaneIndexRef.current]?.current ?? null,
+    [paneEditorRefs]
+  );
   const fallbackFolderInputRef = useRef<HTMLInputElement>(null);
-  const saveTimerRef = useRef<number | null>(null);
+  const saveTimersRef = useRef<Map<string, number>>(new Map());
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -267,6 +365,7 @@ export default function App() {
         JSON.stringify({
           theme,
           viewMode,
+          paneLayout,
           splitRatio,
           sidebarWidth,
           sortMode,
@@ -278,7 +377,17 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
-  }, [theme, viewMode, splitRatio, sidebarWidth, sortMode, syncScroll, outlineOpen, backlinksOpen]);
+  }, [
+    theme,
+    viewMode,
+    paneLayout,
+    splitRatio,
+    sidebarWidth,
+    sortMode,
+    syncScroll,
+    outlineOpen,
+    backlinksOpen,
+  ]);
 
   // Refs and debounced persistence for browser-backed workspace & flowcharts
   const pendingPersistRef = useRef<{
@@ -462,13 +571,179 @@ export default function App() {
     );
   }, [nodes]);
 
-  const openFile = useCallback((fileId: string) => {
-    setActiveFileId(fileId);
+  const visiblePaneFileIds = useMemo(() => {
+    const set = new Set<string>();
+    const count = getPaneCount(paneLayout);
+    for (let i = 0; i < count; i++) {
+      const id = paneFileIds[i];
+      if (id) set.add(id);
+    }
+    return set;
+  }, [paneLayout, paneFileIds]);
+
+  const openFileInPane = useCallback((paneIndex: number, fileId: string | null) => {
+    setPaneFileIds((prev) => {
+      const next = [...prev];
+      next[paneIndex] = fileId;
+      return next;
+    });
+    setActivePaneIndex(paneIndex);
     setCursorPos(0);
     setMindmapOpen(false);
     setFlowchartOpen(false);
-    setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
+    if (fileId) {
+      setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
+    }
   }, []);
+
+  const openFile = useCallback(
+    (fileId: string) => {
+      openFileInPane(activePaneIndexRef.current, fileId);
+    },
+    [openFileInPane]
+  );
+
+  const handleFocusPane = useCallback((paneIndex: number) => {
+    setActivePaneIndex(paneIndex);
+    setCursorPos(0);
+  }, []);
+
+  const handleChangePaneLayout = useCallback(
+    (nextLayout: PaneLayout) => {
+      const nextCount = getPaneCount(nextLayout);
+      setMindmapOpen(false);
+      setFlowchartOpen(false);
+
+      if (nextLayout === 'single') {
+        setPaneFileIds((prev) => {
+          const curIdx = activePaneIndexRef.current;
+          if (curIdx === 0) return prev;
+          const next = [...prev];
+          const chosen = next[curIdx];
+          next[curIdx] = next[0];
+          next[0] = chosen;
+          return next;
+        });
+        setActivePaneIndex(0);
+        setPaneLayout('single');
+        return;
+      }
+
+      setPaneFileIds((prev) => {
+        const filled = fillPaneSlots(prev, nextCount, nodes, openTabIds);
+        const surfaced = filled
+          .slice(0, nextCount)
+          .filter((id): id is string => Boolean(id));
+        if (surfaced.length > 0) {
+          setOpenTabIds((tabs) => {
+            const merged = [...tabs];
+            for (const id of surfaced) {
+              if (!merged.includes(id)) merged.push(id);
+            }
+            return merged;
+          });
+        }
+        return filled;
+      });
+
+      setActivePaneIndex((prev) => (prev >= nextCount ? nextCount - 1 : prev));
+      setPaneLayout(nextLayout);
+    },
+    [nodes, openTabIds]
+  );
+
+  const handleMaximizePane = useCallback((paneIndex: number) => {
+    setPaneFileIds((prev) => {
+      if (paneIndex === 0) return prev;
+      const next = [...prev];
+      const chosen = next[paneIndex];
+      next[paneIndex] = next[0];
+      next[0] = chosen;
+      return next;
+    });
+    setActivePaneIndex(0);
+    setPaneLayout('single');
+  }, []);
+
+  const handleClosePane = useCallback(
+    (paneIndex: number) => {
+      if (paneLayout === 'vertical' || paneLayout === 'horizontal') {
+        const remainingIndex = paneIndex === 0 ? 1 : 0;
+        setPaneFileIds((prev) => {
+          const next = [...prev];
+          const keeper = next[remainingIndex];
+          next[remainingIndex] = next[0];
+          next[0] = keeper;
+          return next;
+        });
+        setActivePaneIndex(0);
+        setPaneLayout('single');
+        return;
+      }
+
+      if (paneLayout === 'grid') {
+        setPaneFileIds((prev) => {
+          const next = [...prev];
+          next[paneIndex] = null;
+          return next;
+        });
+        if (activePaneIndexRef.current === paneIndex) {
+          setCursorPos(0);
+        }
+      }
+    },
+    [paneLayout]
+  );
+
+  const handleOpenInSplitPane = useCallback(
+    (fileId: string) => {
+      setMindmapOpen(false);
+      setFlowchartOpen(false);
+      setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
+
+      if (paneLayout === 'single') {
+        setPaneFileIds((prev) => {
+          const next = normalizePaneSlots(prev);
+          next[1] = fileId;
+          return next;
+        });
+        setPaneLayout('vertical');
+        setActivePaneIndex(1);
+        setCursorPos(0);
+        return;
+      }
+
+      const count = getPaneCount(paneLayout);
+      const existingVisibleIdx = paneFileIds.slice(0, count).indexOf(fileId);
+      if (existingVisibleIdx !== -1) {
+        setActivePaneIndex(existingVisibleIdx);
+        setCursorPos(0);
+        return;
+      }
+
+      const emptyIdx = paneFileIds.slice(0, count).findIndex((id) => id === null);
+      if (emptyIdx !== -1) {
+        openFileInPane(emptyIdx, fileId);
+        return;
+      }
+
+      if (paneLayout === 'vertical' || paneLayout === 'horizontal') {
+        setPaneFileIds((prev) => {
+          const next = normalizePaneSlots(prev);
+          next[2] = fileId;
+          return next;
+        });
+        setPaneLayout('grid');
+        setActivePaneIndex(2);
+        setCursorPos(0);
+        return;
+      }
+
+      const targetIdx = (activePaneIndexRef.current + 1) % 4;
+      openFileInPane(targetIdx, fileId);
+    },
+    [paneLayout, paneFileIds, openFileInPane]
+  );
 
   const handleToggleMindmap = useCallback(() => {
     setMindmapOpen((prev) => {
@@ -493,20 +768,22 @@ export default function App() {
     });
   }, []);
 
-  const closeTab = useCallback(
-    (fileId: string) => {
-      setOpenTabIds((prev) => {
-        const idx = prev.indexOf(fileId);
-        const next = prev.filter((id) => id !== fileId);
-        if (activeFileId === fileId) {
-          const fallback = next[Math.min(idx, next.length - 1)] ?? null;
-          setActiveFileId(fallback);
-        }
-        return next;
-      });
-    },
-    [activeFileId]
-  );
+  const closeTab = useCallback((fileId: string) => {
+    setOpenTabIds((prev) => {
+      const idx = prev.indexOf(fileId);
+      const next = prev.filter((id) => id !== fileId);
+      const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+
+      setPaneFileIds((panes) =>
+        panes.map((paneId, i) => {
+          if (paneId !== fileId) return paneId;
+          return i === activePaneIndexRef.current ? fallback : null;
+        })
+      );
+
+      return next;
+    });
+  }, []);
 
   // Write active content to disk (Electron native FS, Browser File System Access, or browser workspace)
   const flushSaveFile = useCallback(
@@ -574,11 +851,23 @@ export default function App() {
         null;
 
       if (targetFile) {
-        setOpenTabIds([targetFile.id]);
-        setActiveFileId(targetFile.id);
+        const count = getPaneCount(paneLayout);
+        const reset = fillPaneSlots(
+          [targetFile.id, null, null, null],
+          count,
+          payload.nodes,
+          [targetFile.id]
+        );
+        const visibleTabs = Array.from(
+          new Set(reset.slice(0, count).filter((id): id is string => Boolean(id)))
+        );
+        setOpenTabIds(visibleTabs.length > 0 ? visibleTabs : [targetFile.id]);
+        setPaneFileIds(reset);
+        setActivePaneIndex(0);
       } else {
         setOpenTabIds([]);
-        setActiveFileId(null);
+        setPaneFileIds([null, null, null, null]);
+        setActivePaneIndex(0);
       }
 
       if (!silent) {
@@ -590,7 +879,7 @@ export default function App() {
         );
       }
     },
-    [showNotice]
+    [paneLayout, showNotice]
   );
 
   // Electron desktop startup: restore last folder or Explorer-launched .md file & subscribe to Explorer opens
@@ -625,10 +914,8 @@ export default function App() {
     if (!desktopApi) return;
 
     const unsubClose = desktopApi.onBeforeClose(async () => {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
+      saveTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+      saveTimersRef.current.clear();
       const { nodes: curNodes, dirtyFileIds: curDirty, storageSource: curSource } =
         latestStateRef.current;
 
@@ -652,20 +939,21 @@ export default function App() {
 
   const handleSaveNow = useCallback(() => {
     if (!activeFile) return;
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
+    const existingTimer = saveTimersRef.current.get(activeFile.id);
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+      saveTimersRef.current.delete(activeFile.id);
     }
     flushSaveFile(activeFile.id, activeFile.content ?? '');
     showNotice(`Saved ${activeFile.name}`, 'success');
   }, [activeFile, flushSaveFile, showNotice]);
 
-  // Update file content + push Undo history + debounced save
-  const updateActiveContent = useCallback(
-    (nextContent: string, recordHistory = true) => {
-      if (!activeFile) return;
-      const fileId = activeFile.id;
-      const prevContent = activeFile.content ?? '';
+  // Update any file content + push Undo history + per-file debounced disk save
+  const updateFileContent = useCallback(
+    (fileId: string, nextContent: string, recordHistory = true) => {
+      const targetNode = nodesMap.get(fileId);
+      if (!targetNode || targetNode.type !== 'file') return;
+      const prevContent = targetNode.content ?? '';
       if (nextContent === prevContent) return;
 
       if (recordHistory) {
@@ -688,14 +976,25 @@ export default function App() {
         return next;
       });
 
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
+      const existingTimer = saveTimersRef.current.get(fileId);
+      if (existingTimer) {
+        window.clearTimeout(existingTimer);
       }
-      saveTimerRef.current = window.setTimeout(() => {
+      const nextTimer = window.setTimeout(() => {
+        saveTimersRef.current.delete(fileId);
         flushSaveFile(fileId, nextContent);
       }, 650);
+      saveTimersRef.current.set(fileId, nextTimer);
     },
-    [activeFile, flushSaveFile]
+    [nodesMap, flushSaveFile]
+  );
+
+  const updateActiveContent = useCallback(
+    (nextContent: string, recordHistory = true) => {
+      if (!activeFile) return;
+      updateFileContent(activeFile.id, nextContent, recordHistory);
+    },
+    [activeFile, updateFileContent]
   );
 
   const handleUpdateActiveLabels = useCallback(
@@ -823,7 +1122,7 @@ export default function App() {
   const handleOpenLinkEditor = useCallback(() => {
     if (!activeFile) return;
     const content = activeFile.content ?? '';
-    const sel = editorRef.current?.getSelection() ?? {
+    const sel = getActiveEditor()?.getSelection() ?? {
       start: content.length,
       end: content.length,
     };
@@ -894,17 +1193,17 @@ export default function App() {
       updateActiveContent(nextContent, true);
 
       window.requestAnimationFrame(() => {
-        editorRef.current?.setSelection(nextCursor, nextCursor);
+        getActiveEditor()?.setSelection(nextCursor, nextCursor);
         setCursorPos(nextCursor);
       });
     },
-    [activeFile, linkModalState, updateActiveContent]
+    [activeFile, linkModalState, updateActiveContent, getActiveEditor]
   );
 
   const handleOpenNoteLinkDialog = useCallback(() => {
     if (!activeFile) return;
     const content = activeFile.content ?? '';
-    const sel = editorRef.current?.getSelection() ?? {
+    const sel = getActiveEditor()?.getSelection() ?? {
       start: content.length,
       end: content.length,
     };
@@ -936,11 +1235,11 @@ export default function App() {
       updateActiveContent(nextContent, true);
 
       window.requestAnimationFrame(() => {
-        editorRef.current?.setSelection(nextCursor, nextCursor);
+        getActiveEditor()?.setSelection(nextCursor, nextCursor);
         setCursorPos(nextCursor);
       });
     },
-    [activeFile, noteLinkModalState, updateActiveContent]
+    [activeFile, noteLinkModalState, updateActiveContent, getActiveEditor]
   );
 
   const handleJumpToNoteLine = useCallback(
@@ -948,11 +1247,11 @@ export default function App() {
       openFile(fileId);
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
-          editorRef.current?.scrollToLine(line);
+          getActiveEditor()?.scrollToLine(line);
         });
       });
     },
-    [openFile]
+    [openFile, getActiveEditor]
   );
 
   const handleLinkUnlinkedMention = useCallback(
@@ -990,7 +1289,7 @@ export default function App() {
         return;
       }
       const currentVal = activeFile.content ?? '';
-      const sel = editorRef.current?.getSelection() ?? {
+      const sel = getActiveEditor()?.getSelection() ?? {
         start: currentVal.length,
         end: currentVal.length,
       };
@@ -1006,17 +1305,17 @@ export default function App() {
         action === 'table' && viewMode === 'live' ? nextSelStart : result.selectionEnd;
 
       window.requestAnimationFrame(() => {
-        editorRef.current?.setSelection(nextSelStart, nextSelEnd);
+        getActiveEditor()?.setSelection(nextSelStart, nextSelEnd);
         setCursorPos(nextSelStart);
       });
     },
-    [activeFile, handleOpenLinkEditor, updateActiveContent, viewMode]
+    [activeFile, handleOpenLinkEditor, updateActiveContent, viewMode, getActiveEditor]
   );
 
   const handleOpenMathEditor = useCallback(() => {
     if (!activeFile) return;
     const content = activeFile.content ?? '';
-    const sel = editorRef.current?.getSelection() ?? {
+    const sel = getActiveEditor()?.getSelection() ?? {
       start: content.length,
       end: content.length,
     };
@@ -1042,7 +1341,7 @@ export default function App() {
       selStart: sel.start,
       selEnd: sel.end,
     });
-  }, [activeFile]);
+  }, [activeFile, getActiveEditor]);
 
   const handleInsertMath = useCallback(
     ({ latex, displayMode }: MathInsertPayload) => {
@@ -1067,11 +1366,11 @@ export default function App() {
       updateActiveContent(nextContent, true);
 
       window.requestAnimationFrame(() => {
-        editorRef.current?.setSelection(nextCursor, nextCursor);
+        getActiveEditor()?.setSelection(nextCursor, nextCursor);
         setCursorPos(nextCursor);
       });
     },
-    [activeFile, mathModalState, updateActiveContent]
+    [activeFile, mathModalState, updateActiveContent, getActiveEditor]
   );
 
   // Generate unique name in target folder
@@ -1101,7 +1400,12 @@ export default function App() {
   );
 
   const handleCreateNode = useCallback(
-    async (type: 'file' | 'folder', parentId: string | null, rawName: string) => {
+    async (
+      type: 'file' | 'folder',
+      parentId: string | null,
+      rawName: string,
+      targetPaneIndex?: number
+    ) => {
       const { name, id } = getUniquePath(parentId, rawName, type);
       const starterTitle = name.replace(/\.(md|markdown|txt)$/i, '');
       const initialContent = type === 'file' ? `# ${starterTitle}\n\n` : undefined;
@@ -1154,19 +1458,33 @@ export default function App() {
       }
 
       if (type === 'file') {
-        openFile(id);
-        window.requestAnimationFrame(() => editorRef.current?.focus());
+        const destPane = targetPaneIndex ?? activePaneIndexRef.current;
+        openFileInPane(destPane, id);
+        window.requestAnimationFrame(() => paneEditorRefs[destPane]?.current?.focus());
       } else {
         setExpandedFolders((prev) => new Set(prev).add(id));
       }
     },
-    [getUniquePath, storageSource, diskRootHandle, openFile, showNotice]
+    [getUniquePath, storageSource, diskRootHandle, openFileInPane, paneEditorRefs, showNotice]
   );
 
   const handleQuickNewNote = useCallback(() => {
     const parentId = activeFile?.parentId ?? null;
     handleCreateNode('file', parentId, 'Untitled Note.md');
   }, [activeFile, handleCreateNode]);
+
+  const handleCreateNoteInPane = useCallback(
+    (paneIndex: number) => {
+      const currentPaneFileId = paneFileIds[paneIndex];
+      const currentPaneFile = currentPaneFileId ? nodesMap.get(currentPaneFileId) : null;
+      const parentId =
+        currentPaneFile && currentPaneFile.type === 'file'
+          ? currentPaneFile.parentId
+          : activeFile?.parentId ?? null;
+      handleCreateNode('file', parentId, 'Untitled Note.md', paneIndex);
+    },
+    [paneFileIds, nodesMap, activeFile, handleCreateNode]
+  );
 
   const handleCreateNoteFromFlowchartShape = useCallback(
     async (
@@ -1268,10 +1586,15 @@ export default function App() {
   );
 
   const handleOpenWikiLink = useCallback(
-    async (rawTarget: string, heading?: string) => {
-      const resolved = resolveWikiLinkTarget(rawTarget, nodes, activeFile?.parentId ?? null);
+    async (rawTarget: string, heading?: string, targetPaneIndex?: number) => {
+      const destPane = targetPaneIndex ?? activePaneIndexRef.current;
+      const paneFileId = paneFileIds[destPane];
+      const paneFile = paneFileId ? nodesMap.get(paneFileId) : activeFile;
+      const baseParentId = paneFile && paneFile.type === 'file' ? paneFile.parentId : null;
+
+      const resolved = resolveWikiLinkTarget(rawTarget, nodes, baseParentId);
       if (resolved) {
-        openFile(resolved.id);
+        openFileInPane(destPane, resolved.id);
         if (heading) {
           const targetSlug = slugifyHeading(heading);
           const match = extractHeadings(resolved.content ?? '').find(
@@ -1280,7 +1603,7 @@ export default function App() {
           if (match) {
             window.requestAnimationFrame(() => {
               window.requestAnimationFrame(() => {
-                editorRef.current?.scrollToLine(match.line);
+                paneEditorRefs[destPane]?.current?.scrollToLine(match.line);
               });
             });
           }
@@ -1297,7 +1620,7 @@ export default function App() {
       const rawFileName = parts[parts.length - 1];
       const folderParts = parts.slice(0, -1);
 
-      let parentId: string | null = folderParts.length === 0 ? activeFile?.parentId ?? null : null;
+      let parentId: string | null = folderParts.length === 0 ? baseParentId : null;
       const newFolders: WorkspaceNode[] = [];
 
       if (folderParts.length > 0) {
@@ -1377,11 +1700,21 @@ export default function App() {
           return next;
         });
       }
-      openFile(fileId);
+      openFileInPane(destPane, fileId);
       showNotice(`Created "${fileName}"`, 'success');
-      window.requestAnimationFrame(() => editorRef.current?.focus());
+      window.requestAnimationFrame(() => paneEditorRefs[destPane]?.current?.focus());
     },
-    [nodes, activeFile, openFile, storageSource, diskRootHandle, showNotice]
+    [
+      nodes,
+      nodesMap,
+      paneFileIds,
+      activeFile,
+      openFileInPane,
+      paneEditorRefs,
+      storageSource,
+      diskRootHandle,
+      showNotice,
+    ]
   );
 
   const handleRenameNode = useCallback(
@@ -1481,14 +1814,16 @@ export default function App() {
         })
       );
 
-      setActiveFileId((prev) => {
-        if (!prev) return prev;
-        if (prev === nodeId) return newId;
-        if (target.type === 'folder' && prev.startsWith(oldPrefix)) {
-          return newId + prev.slice(nodeId.length);
-        }
-        return prev;
-      });
+      setPaneFileIds((prev) =>
+        prev.map((paneId) => {
+          if (!paneId) return paneId;
+          if (paneId === nodeId) return newId;
+          if (target.type === 'folder' && paneId.startsWith(oldPrefix)) {
+            return newId + paneId.slice(nodeId.length);
+          }
+          return paneId;
+        })
+      );
 
       if (target.type === 'folder') {
         setExpandedFolders((prev) => {
@@ -1583,14 +1918,16 @@ export default function App() {
         })
       );
 
-      setActiveFileId((prev) => {
-        if (!prev) return prev;
-        if (prev === sourceId) return newId;
-        if (source.type === 'folder' && prev.startsWith(oldPrefix)) {
-          return newId + prev.slice(sourceId.length);
-        }
-        return prev;
-      });
+      setPaneFileIds((prev) =>
+        prev.map((paneId) => {
+          if (!paneId) return paneId;
+          if (paneId === sourceId) return newId;
+          if (source.type === 'folder' && paneId.startsWith(oldPrefix)) {
+            return newId + paneId.slice(sourceId.length);
+          }
+          return paneId;
+        })
+      );
 
       if (targetFolderId) {
         setExpandedFolders((prev) => new Set(prev).add(targetFolderId));
@@ -1644,13 +1981,18 @@ export default function App() {
 
     setOpenTabIds((prev) => {
       const nextTabs = prev.filter((id) => !isRemoved(id));
-      if (activeFileId && isRemoved(activeFileId)) {
-        const fallback =
-          nextTabs[0] ?? remainingNodes.find((n) => n.type === 'file')?.id ?? null;
-        setActiveFileId(fallback);
-        if (fallback && !nextTabs.includes(fallback)) {
-          return [fallback];
-        }
+      const fallback =
+        nextTabs[0] ?? remainingNodes.find((n) => n.type === 'file')?.id ?? null;
+
+      setPaneFileIds((panes) =>
+        panes.map((paneId, i) => {
+          if (!paneId || !isRemoved(paneId)) return paneId;
+          return i === activePaneIndexRef.current ? fallback : null;
+        })
+      );
+
+      if (activeFileId && isRemoved(activeFileId) && fallback && !nextTabs.includes(fallback)) {
+        return [fallback];
       }
       return nextTabs;
     });
@@ -1816,16 +2158,27 @@ export default function App() {
           ? matchingSession.activeFileId
           : restoredTabs[0] ?? diskNodes.find((n) => n.type === 'file')?.id ?? null;
 
-      if (restoredActive) {
-        const finalTabs = restoredTabs.includes(restoredActive)
-          ? restoredTabs
-          : [...restoredTabs, restoredActive];
-        setOpenTabIds(finalTabs);
-        setActiveFileId(restoredActive);
-      } else {
-        setOpenTabIds([]);
-        setActiveFileId(null);
+      const restoredLayout: PaneLayout =
+        matchingSession?.paneLayout ?? paneLayout;
+      const restoredCount = getPaneCount(restoredLayout);
+      const rawSessionPanes = matchingSession?.paneFileIds
+        ? matchingSession.paneFileIds.map((id) => (id && fileIds.has(id) ? id : null))
+        : [restoredActive, null, null, null];
+      if (!rawSessionPanes[0] && restoredActive) {
+        rawSessionPanes[0] = restoredActive;
       }
+      const finalPanes = fillPaneSlots(rawSessionPanes, restoredCount, diskNodes, restoredTabs);
+
+      const finalTabsSet = new Set(restoredTabs);
+      finalPanes.slice(0, restoredCount).forEach((id) => {
+        if (id) finalTabsSet.add(id);
+      });
+      if (restoredActive) finalTabsSet.add(restoredActive);
+
+      setPaneLayout(restoredLayout);
+      setPaneFileIds(finalPanes);
+      setActivePaneIndex(0);
+      setOpenTabIds(Array.from(finalTabsSet));
 
       if (!silent) {
         const fileCount = diskNodes.filter((n) => n.type === 'file').length;
@@ -1836,18 +2189,20 @@ export default function App() {
         );
       }
     },
-    [showNotice]
+    [paneLayout, showNotice]
   );
 
-  // Remember open tabs & active note for the connected local folder
+  // Remember open tabs, active note & split layout for the connected local folder
   useEffect(() => {
     if (storageSource !== 'disk' || !localFolderName) return;
     saveDiskSession({
       folderName: localFolderName,
       activeFileId,
       openTabIds,
+      paneLayout,
+      paneFileIds,
     });
-  }, [storageSource, localFolderName, activeFileId, openTabIds]);
+  }, [storageSource, localFolderName, activeFileId, openTabIds, paneLayout, paneFileIds]);
 
   // Browser/PWA startup: automatically reopen the last connected local folder if permission persists,
   // or show a one-click Reopen bar if the browser requires a user gesture to re-grant access.
@@ -2035,10 +2390,20 @@ export default function App() {
     setNodes(savedBrowserNodes);
     setDirtyFileIds(new Set());
     const first = savedBrowserNodes.find((n) => n.type === 'file');
-    setOpenTabIds(first ? [first.id] : []);
-    setActiveFileId(first ? first.id : null);
+    const resetPanes = fillPaneSlots(
+      [first ? first.id : null, null, null, null],
+      getPaneCount(paneLayout),
+      savedBrowserNodes,
+      first ? [first.id] : []
+    );
+    const resetTabs = Array.from(
+      new Set(resetPanes.slice(0, getPaneCount(paneLayout)).filter((id): id is string => Boolean(id)))
+    );
+    setOpenTabIds(resetTabs);
+    setPaneFileIds(resetPanes);
+    setActivePaneIndex(0);
     showNotice('Returned to Local Scratchpad', 'info');
-  }, [storageSource, showNotice]);
+  }, [storageSource, paneLayout, showNotice]);
 
   const handleExportZip = useCallback(async () => {
     await exportWorkspaceZip(nodes, localFolderName || 'Mica-Notes');
@@ -2208,6 +2573,7 @@ export default function App() {
               nodes={nodes}
               tree={tree}
               activeFileId={activeFileId}
+              visiblePaneFileIds={paneLayout === 'single' ? undefined : visiblePaneFileIds}
               expandedFolders={expandedFolders}
               onToggleFolder={(folderId) => {
                 setExpandedFolders((prev) => {
@@ -2226,6 +2592,7 @@ export default function App() {
               sortMode={sortMode}
               onChangeSortMode={setSortMode}
               onSelectFile={openFile}
+              onOpenInSplitPane={handleOpenInSplitPane}
               onCreateNode={handleCreateNode}
               onRenameNode={handleRenameNode}
               onMoveNode={handleMoveNode}
@@ -2319,6 +2686,7 @@ export default function App() {
                 canUndo={canUndo}
                 canRedo={canRedo}
                 viewMode={viewMode}
+                paneLayout={paneLayout}
                 syncScroll={syncScroll}
                 outlineOpen={outlineOpen}
                 backlinksOpen={backlinksOpen}
@@ -2329,6 +2697,7 @@ export default function App() {
                 onRedo={handleRedo}
                 onFormat={handleFormatAction}
                 onChangeViewMode={setViewMode}
+                onChangePaneLayout={handleChangePaneLayout}
                 onToggleSyncScroll={() => setSyncScroll((prev) => !prev)}
                 onToggleOutline={() => setOutlineOpen((prev) => !prev)}
                 onToggleBacklinks={() => setBacklinksOpen((prev) => !prev)}
@@ -2353,25 +2722,40 @@ export default function App() {
                 />
               )}
 
-              <MarkdownWorkspace
-                activeFile={activeFile}
+              <MultiPaneWorkspace
+                paneLayout={paneLayout}
+                paneFileIds={paneFileIds}
+                activePaneIndex={activePaneIndex}
+                nodesMap={nodesMap}
                 workspaceNodes={nodes}
+                dirtyFileIds={dirtyFileIds}
                 viewMode={viewMode}
                 splitRatio={splitRatio}
                 onChangeSplitRatio={setSplitRatio}
                 syncScroll={syncScroll}
                 outlineOpen={outlineOpen}
                 backlinksOpen={backlinksOpen}
-                editorRef={editorRef}
-                onChangeContent={(val) => updateActiveContent(val, true)}
-                onCursorChange={setCursorPos}
+                paneEditorRefs={paneEditorRefs}
+                onFocusPane={handleFocusPane}
+                onSelectPaneFile={openFileInPane}
+                onCreateNoteInPane={handleCreateNoteInPane}
+                onMaximizePane={handleMaximizePane}
+                onClosePane={handleClosePane}
+                onChangeFileContent={(fileId, val) => updateFileContent(fileId, val, true)}
+                onCursorChange={(paneIndex, pos) => {
+                  if (paneIndex === activePaneIndexRef.current) {
+                    setCursorPos(pos);
+                  }
+                }}
                 onFormatShortcut={handleFormatAction}
                 onSaveShortcut={handleSaveNow}
                 onUndoShortcut={handleUndo}
                 onRedoShortcut={handleRedo}
                 onCreateFirstNote={handleQuickNewNote}
                 onOpenLocalFolder={handleOpenLocalFolder}
-                onOpenWikiLink={handleOpenWikiLink}
+                onOpenWikiLink={(paneIndex, target, heading) =>
+                  handleOpenWikiLink(target, heading, paneIndex)
+                }
                 onJumpToNoteLine={handleJumpToNoteLine}
                 onLinkUnlinkedMention={handleLinkUnlinkedMention}
               />

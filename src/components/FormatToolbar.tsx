@@ -17,6 +17,7 @@ import {
   Heading3,
   Image as ImageIcon,
   Italic,
+  LayoutGrid,
   Link2,
   Link2Off,
   List,
@@ -27,15 +28,17 @@ import {
   PenLine,
   Quote,
   Redo2,
+  Rows2,
   Save,
   Share2,
   Sigma,
+  Square,
   Strikethrough,
   Table,
   Undo2,
   Workflow,
 } from 'lucide-react';
-import { ViewMode, WorkspaceNode } from '../types/notes';
+import { PaneLayout, ViewMode, WorkspaceNode } from '../types/notes';
 import { CODE_LANGUAGES } from '../utils/codeLanguages';
 import { FormatAction } from '../utils/markdownUtils';
 
@@ -46,6 +49,7 @@ interface FormatToolbarProps {
   canUndo: boolean;
   canRedo: boolean;
   viewMode: ViewMode;
+  paneLayout: PaneLayout;
   syncScroll: boolean;
   outlineOpen: boolean;
   backlinksOpen: boolean;
@@ -56,6 +60,7 @@ interface FormatToolbarProps {
   onRedo: () => void;
   onFormat: (action: FormatAction, option?: string) => void;
   onChangeViewMode: (mode: ViewMode) => void;
+  onChangePaneLayout: (layout: PaneLayout) => void;
   onToggleSyncScroll: () => void;
   onToggleOutline: () => void;
   onToggleBacklinks: () => void;
@@ -118,6 +123,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   canUndo,
   canRedo,
   viewMode,
+  paneLayout,
   syncScroll,
   outlineOpen,
   backlinksOpen,
@@ -128,6 +134,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onRedo,
   onFormat,
   onChangeViewMode,
+  onChangePaneLayout,
   onToggleSyncScroll,
   onToggleOutline,
   onToggleBacklinks,
@@ -233,33 +240,96 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           )}
         </div>
 
-        {activeFile && (
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onSaveNow}
-              title="Save note (Ctrl+S)"
-              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isDirty
-                  ? 'bg-[#0067C0]/10 dark:bg-[#60CDFF]/15 text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/18 dark:hover:bg-[#60CDFF]/22'
-                  : 'text-[#6B6B6B] dark:text-[#9A9A9A] hover:bg-black/[0.045] dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              {isDirty ? <Save className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
-              <span>{isDirty ? 'Save' : 'Saved'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onDownloadActive}
-              title="Download .md file"
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Download .md</span>
-            </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Split-Screen Grid Layout Selector (1, 2 Vertical, 2 Horizontal, 2×2 Grid) */}
+          <div
+            role="group"
+            aria-label="Split-screen layout"
+            className="flex items-center p-0.5 rounded-lg bg-[#F0F0F2] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.06] shrink-0"
+          >
+            {(
+              [
+                {
+                  id: 'single',
+                  label: '1',
+                  title: 'Single note view (1 pane)',
+                  icon: Square,
+                },
+                {
+                  id: 'vertical',
+                  label: '2V',
+                  title: '2 notes side by side (vertical split)',
+                  icon: Columns2,
+                },
+                {
+                  id: 'horizontal',
+                  label: '2H',
+                  title: '2 notes stacked (horizontal split)',
+                  icon: Rows2,
+                },
+                {
+                  id: 'grid',
+                  label: '4',
+                  title: '4 notes in a 2×2 square grid',
+                  icon: LayoutGrid,
+                },
+              ] as const
+            ).map(({ id, label, title, icon: Icon }) => {
+              const active = paneLayout === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onChangePaneLayout(id)}
+                  title={title}
+                  aria-label={title}
+                  aria-pressed={active}
+                  className={`flex items-center gap-1 h-6 px-2 rounded-md text-[11.5px] font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-white dark:bg-[#343438] text-[#0067C0] dark:text-[#60CDFF] shadow-xs'
+                      : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:text-[#1A1A1A] dark:hover:text-[#F3F3F3]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline tabular-nums">{label}</span>
+                </button>
+              );
+            })}
           </div>
-        )}
+
+          {activeFile && (
+            <>
+              <div
+                aria-hidden="true"
+                className="w-px h-4 bg-black/[0.1] dark:bg-white/[0.1] shrink-0"
+              />
+
+              <button
+                type="button"
+                onClick={onSaveNow}
+                title="Save note (Ctrl+S)"
+                className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isDirty
+                    ? 'bg-[#0067C0]/10 dark:bg-[#60CDFF]/15 text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/18 dark:hover:bg-[#60CDFF]/22'
+                    : 'text-[#6B6B6B] dark:text-[#9A9A9A] hover:bg-black/[0.045] dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                {isDirty ? <Save className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
+                <span>{isDirty ? 'Save' : 'Saved'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onDownloadActive}
+                title="Download .md file"
+                className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Download .md</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Row 2: Formatting Command Bar & View Controls */}

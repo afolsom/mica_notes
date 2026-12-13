@@ -16,6 +16,8 @@ export interface TreeNode extends WorkspaceNode {
 
 export type ViewMode = 'live' | 'editor' | 'split' | 'preview';
 
+export type PaneLayout = 'single' | 'vertical' | 'horizontal' | 'grid';
+
 export interface EditorHandle {
   focus: () => void;
   getSelection: () => { start: number; end: number };

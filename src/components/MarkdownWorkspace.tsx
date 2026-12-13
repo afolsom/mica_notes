@@ -43,7 +43,256 @@ interface MarkdownWorkspaceProps {
   onOpenWikiLink: (target: string, heading?: string) => void;
   onJumpToNoteLine: (fileId: string, line: number) => void;
   onLinkUnlinkedMention: (mention: UnlinkedMentionEntry) => void;
+  compact?: boolean;
+  hideInspector?: boolean;
 }
+
+export interface WorkspaceInspectorRailProps {
+  activeFile: WorkspaceNode | null;
+  workspaceNodes: WorkspaceNode[];
+  outlineOpen: boolean;
+  backlinksOpen: boolean;
+  onJumpToHeading: (heading: HeadingItem) => void;
+  onOpenWikiLink: (target: string, heading?: string) => void;
+  onJumpToNoteLine: (fileId: string, line: number) => void;
+  onLinkUnlinkedMention: (mention: UnlinkedMentionEntry) => void;
+}
+
+export const WorkspaceInspectorRail: React.FC<WorkspaceInspectorRailProps> = ({
+  activeFile,
+  workspaceNodes,
+  outlineOpen,
+  backlinksOpen,
+  onJumpToHeading,
+  onOpenWikiLink,
+  onJumpToNoteLine,
+  onLinkUnlinkedMention,
+}) => {
+  const content = activeFile?.content ?? '';
+  const headings: HeadingItem[] = useMemo(
+    () => (outlineOpen ? extractHeadings(content) : []),
+    [outlineOpen, content]
+  );
+  const backlinks = useMemo(
+    () => (backlinksOpen ? computeBacklinks(activeFile, workspaceNodes) : []),
+    [backlinksOpen, activeFile, workspaceNodes]
+  );
+  const outgoingLinks = useMemo(
+    () => (backlinksOpen ? computeOutgoingWikiLinks(activeFile, workspaceNodes) : []),
+    [backlinksOpen, activeFile, workspaceNodes]
+  );
+  const unlinkedMentions = useMemo(
+    () => (backlinksOpen ? computeUnlinkedMentions(activeFile, workspaceNodes) : []),
+    [backlinksOpen, activeFile, workspaceNodes]
+  );
+
+  if (!activeFile || (!outlineOpen && !backlinksOpen)) return null;
+
+  return (
+    <aside className="w-64 shrink-0 border-l border-black/[0.07] dark:border-white/[0.07] bg-[#F9F9FB] dark:bg-[#222224] flex flex-col select-none min-h-0">
+      {outlineOpen && (
+        <div className="flex flex-col flex-1 min-h-0">
+          <div className="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.06] text-[12px] font-medium text-[#5C5C5C] dark:text-[#A8A8A8] shrink-0">
+            Outline
+          </div>
+          <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+            {headings.length === 0 ? (
+              <p className="px-2 py-4 text-[12px] text-[#767676] dark:text-[#8A8A8A]">
+                Add Markdown headings (#, ##, ###) to build a clickable outline.
+              </p>
+            ) : (
+              headings.map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => onJumpToHeading(h)}
+                  style={{ paddingLeft: `${(h.level - 1) * 12 + 8}px` }}
+                  className="w-full text-left py-1.5 pr-2 rounded-md text-[12.5px] text-[#3A3A3A] dark:text-[#CFCFCF] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[#0067C0] dark:hover:text-[#60CDFF] truncate transition-colors cursor-pointer"
+                  title={h.text}
+                >
+                  {h.text}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {outlineOpen && backlinksOpen && (
+        <div className="h-px bg-black/[0.07] dark:bg-white/[0.07] shrink-0" />
+      )}
+
+      {backlinksOpen && (
+        <div className="flex flex-col flex-1 min-h-0">
+          <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.06] text-[12px] font-medium text-[#5C5C5C] dark:text-[#A8A8A8] shrink-0">
+            <span className="flex items-center gap-1.5">
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Backlinks</span>
+            </span>
+            <span className="text-[11px] tabular-nums text-[#767676] dark:text-[#8A8A8A]">
+              {backlinks.reduce((sum, b) => sum + b.occurrences.length, 0)} linked
+            </span>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
+            {/* Linked Mentions (Notes linking TO the active note) */}
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between px-1 text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
+                <span>Linked Mentions</span>
+                <span className="tabular-nums">{backlinks.length}</span>
+              </div>
+
+              {backlinks.length === 0 ? (
+                <p className="px-1.5 py-2 text-[12px] leading-relaxed text-[#767676] dark:text-[#8A8A8A]">
+                  No notes link to <span className="font-medium text-[#444444] dark:text-[#CCCCCC]">[[{getNoteStem(activeFile.name)}]]</span> yet.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {backlinks.map((entry) => (
+                    <div
+                      key={entry.sourceFile.id}
+                      className="rounded-lg bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onJumpToNoteLine(
+                            entry.sourceFile.id,
+                            entry.occurrences[0]?.line ?? 1
+                          )
+                        }
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-black/[0.035] dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <FileText className="w-3.5 h-3.5 shrink-0 text-[#0067C0] dark:text-[#60CDFF]" />
+                          <span className="text-[12.5px] font-medium text-[#1A1A1A] dark:text-[#F3F3F3] truncate">
+                            {getNoteStem(entry.sourceFile.name)}
+                          </span>
+                        </span>
+                        <span className="text-[11px] tabular-nums text-[#767676] dark:text-[#8A8A8A] shrink-0">
+                          {entry.occurrences.length}
+                        </span>
+                      </button>
+                      <div className="border-t border-black/[0.045] dark:border-white/[0.045] divide-y divide-black/[0.04] dark:divide-white/[0.04]">
+                        {entry.occurrences.map((occ, idx) => (
+                          <button
+                            key={`${entry.sourceFile.id}-${occ.line}-${idx}`}
+                            type="button"
+                            onClick={() => onJumpToNoteLine(entry.sourceFile.id, occ.line)}
+                            className="w-full px-2.5 py-1.5 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+                            title={`Open ${entry.sourceFile.name} at line ${occ.line}`}
+                          >
+                            <div className="text-[10.5px] text-[#767676] dark:text-[#8A8A8A] tabular-nums">
+                              Line {occ.line}
+                              {entry.sourceFile.parentId ? ` · ${entry.sourceFile.parentId}` : ''}
+                            </div>
+                            <div className="text-[11.5px] text-[#3A3A3A] dark:text-[#CCCCCC] line-clamp-2 break-words mt-0.5">
+                              {occ.snippet}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Outgoing Links (Links inside the active note) */}
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between px-1 text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
+                <span>Outgoing Links</span>
+                <span className="tabular-nums">{outgoingLinks.length}</span>
+              </div>
+
+              {outgoingLinks.length === 0 ? (
+                <p className="px-1.5 py-1 text-[12px] text-[#767676] dark:text-[#8A8A8A]">
+                  Type <span className="font-mono">[[Note]]</span> to link another note.
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {outgoingLinks.map((out) => (
+                    <button
+                      key={`${out.target}-${out.heading ?? ''}`}
+                      type="button"
+                      onClick={() => onOpenWikiLink(out.target, out.heading)}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] hover:border-[#0067C0]/40 dark:hover:border-[#60CDFF]/40 text-left transition-colors cursor-pointer"
+                      title={
+                        out.resolvedNode
+                          ? `Open "${out.resolvedNode.name}"`
+                          : `Create & open "${out.target}.md"`
+                      }
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {out.resolvedNode ? (
+                          <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-[#0067C0] dark:text-[#60CDFF]" />
+                        ) : (
+                          <FilePlus2 className="w-3.5 h-3.5 shrink-0 text-[#767676] dark:text-[#8A8A8A]" />
+                        )}
+                        <span
+                          className={`text-[12.5px] truncate ${
+                            out.resolvedNode
+                              ? 'font-medium text-[#1A1A1A] dark:text-[#F3F3F3]'
+                              : 'text-[#6B6B6B] dark:text-[#A4A4A4]'
+                          }`}
+                        >
+                          {out.displayLabel}
+                        </span>
+                      </span>
+                      <span className="text-[10.5px] text-[#767676] dark:text-[#8A8A8A] shrink-0">
+                        {out.resolvedNode ? `Ln ${out.line}` : 'Create'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Unlinked Mentions */}
+            {unlinkedMentions.length > 0 && (
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between px-1 text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
+                  <span>Unlinked Mentions</span>
+                  <span className="tabular-nums">{unlinkedMentions.length}</span>
+                </div>
+                <div className="space-y-1.5">
+                  {unlinkedMentions.map((mention, idx) => (
+                    <div
+                      key={`${mention.sourceFile.id}-${mention.from}-${idx}`}
+                      className="rounded-lg bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] p-2 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onJumpToNoteLine(mention.sourceFile.id, mention.line)}
+                          className="text-[12px] font-medium text-[#1A1A1A] dark:text-[#F3F3F3] hover:text-[#0067C0] dark:hover:text-[#60CDFF] truncate cursor-pointer"
+                        >
+                          {getNoteStem(mention.sourceFile.name)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onLinkUnlinkedMention(mention)}
+                          title={`Convert "${mention.matchedText}" to [[${getNoteStem(activeFile.name)}]]`}
+                          className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[#0067C0]/10 dark:bg-[#60CDFF]/15 text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/18 dark:hover:bg-[#60CDFF]/22 shrink-0 cursor-pointer"
+                        >
+                          <Link2 className="w-3 h-3" />
+                          <span>Link</span>
+                        </button>
+                      </div>
+                      <div className="text-[11.5px] text-[#5C5C5C] dark:text-[#A8A8A8] line-clamp-2 break-words">
+                        {mention.snippet}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+};
 
 export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   activeFile,
@@ -66,6 +315,8 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   onOpenWikiLink,
   onJumpToNoteLine,
   onLinkUnlinkedMention,
+  compact = false,
+  hideInspector = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -77,19 +328,6 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   const previewContent = useMemo(
     () => preprocessWikiLinksForPreview(stripYamlFrontmatter(content)),
     [content]
-  );
-
-  const backlinks = useMemo(
-    () => (backlinksOpen ? computeBacklinks(activeFile, workspaceNodes) : []),
-    [backlinksOpen, activeFile, workspaceNodes]
-  );
-  const outgoingLinks = useMemo(
-    () => (backlinksOpen ? computeOutgoingWikiLinks(activeFile, workspaceNodes) : []),
-    [backlinksOpen, activeFile, workspaceNodes]
-  );
-  const unlinkedMentions = useMemo(
-    () => (backlinksOpen ? computeUnlinkedMentions(activeFile, workspaceNodes) : []),
-    [backlinksOpen, activeFile, workspaceNodes]
   );
 
   // Expose unified EditorHandle for raw textarea when in Source or Split mode
@@ -127,8 +365,6 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       },
     };
   }, [viewMode, editorRef, onCursorChange, activeFile?.id]);
-
-  const headings: HeadingItem[] = useMemo(() => extractHeadings(content), [content]);
 
   // Split pane drag handling
   useEffect(() => {
@@ -407,6 +643,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
             onSaveShortcut={onSaveShortcut}
             onUndoShortcut={onUndoShortcut}
             onRedoShortcut={onRedoShortcut}
+            compact={compact}
           />
         )}
 
@@ -416,10 +653,12 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
             style={viewMode === 'split' ? { width: `${splitRatio}%` } : undefined}
             className={`flex flex-col min-h-0 ${viewMode === 'editor' ? 'flex-1' : 'shrink-0'}`}
           >
-            <div className="flex items-center justify-between px-6 py-1.5 border-b border-black/[0.045] dark:border-white/[0.045] text-[11.5px] text-[#767676] dark:text-[#8E8E8E] bg-[#FAFAFC] dark:bg-[#242426] shrink-0">
-              <span>Markdown Source</span>
-              <span>Plain Text</span>
-            </div>
+            {!compact && (
+              <div className="flex items-center justify-between px-6 py-1.5 border-b border-black/[0.045] dark:border-white/[0.045] text-[11.5px] text-[#767676] dark:text-[#8E8E8E] bg-[#FAFAFC] dark:bg-[#242426] shrink-0">
+                <span>Markdown Source</span>
+                <span>Plain Text</span>
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               value={content}
@@ -436,7 +675,11 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
               placeholder="Start writing in Markdown..."
               aria-label="Markdown editor"
               className={`editor-textarea flex-1 w-full resize-none bg-transparent outline-none text-[14px] leading-[1.7] text-[#1A1A1A] dark:text-[#EFEFEF] placeholder:text-[#9A9A9A] dark:placeholder:text-[#6E6E6E] overflow-y-auto ${
-                viewMode === 'editor' ? 'px-10 md:px-20 py-7 max-w-4xl mx-auto' : 'px-6 py-6'
+                compact
+                  ? 'px-5 py-4'
+                  : viewMode === 'editor'
+                  ? 'px-10 md:px-20 py-7 max-w-4xl mx-auto'
+                  : 'px-6 py-6'
               }`}
             />
           </div>
@@ -464,14 +707,16 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
           <div
             className="flex flex-col flex-1 min-w-0 min-h-0 bg-[#FCFCFD] dark:bg-[#232325]"
           >
-            <div className="flex items-center justify-between px-6 py-1.5 border-b border-black/[0.045] dark:border-white/[0.045] text-[11.5px] text-[#767676] dark:text-[#8E8E8E] bg-[#FAFAFC] dark:bg-[#242426] shrink-0">
-              <span>Live Preview</span>
-              <span>GitHub Flavored Markdown</span>
-            </div>
+            {!compact && (
+              <div className="flex items-center justify-between px-6 py-1.5 border-b border-black/[0.045] dark:border-white/[0.045] text-[11.5px] text-[#767676] dark:text-[#8E8E8E] bg-[#FAFAFC] dark:bg-[#242426] shrink-0">
+                <span>Live Preview</span>
+                <span>GitHub Flavored Markdown</span>
+              </div>
+            )}
             <div
               ref={previewScrollRef}
               onScroll={handlePreviewScroll}
-              className="flex-1 overflow-y-auto px-7 md:px-10 py-6"
+              className={`flex-1 overflow-y-auto ${compact ? 'px-5 py-4' : 'px-7 md:px-10 py-6'}`}
             >
               {previewContent.trim() ? (
                 <Suspense
@@ -503,209 +748,17 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
       </div>
 
       {/* Right Inspector Rail: Document Outline & Backlinks */}
-      {(outlineOpen || backlinksOpen) && (
-        <aside className="w-64 shrink-0 border-l border-black/[0.07] dark:border-white/[0.07] bg-[#F9F9FB] dark:bg-[#222224] flex flex-col select-none min-h-0">
-          {outlineOpen && (
-            <div className="flex flex-col flex-1 min-h-0">
-              <div className="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.06] text-[12px] font-medium text-[#5C5C5C] dark:text-[#A8A8A8] shrink-0">
-                Outline
-              </div>
-              <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
-                {headings.length === 0 ? (
-                  <p className="px-2 py-4 text-[12px] text-[#767676] dark:text-[#8A8A8A]">
-                    Add Markdown headings (#, ##, ###) to build a clickable outline.
-                  </p>
-                ) : (
-                  headings.map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => jumpToHeading(h)}
-                      style={{ paddingLeft: `${(h.level - 1) * 12 + 8}px` }}
-                      className="w-full text-left py-1.5 pr-2 rounded-md text-[12.5px] text-[#3A3A3A] dark:text-[#CFCFCF] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] hover:text-[#0067C0] dark:hover:text-[#60CDFF] truncate transition-colors cursor-pointer"
-                      title={h.text}
-                    >
-                      {h.text}
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
-          {outlineOpen && backlinksOpen && (
-            <div className="h-px bg-black/[0.07] dark:bg-white/[0.07] shrink-0" />
-          )}
-
-          {backlinksOpen && (
-            <div className="flex flex-col flex-1 min-h-0">
-              <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.06] text-[12px] font-medium text-[#5C5C5C] dark:text-[#A8A8A8] shrink-0">
-                <span className="flex items-center gap-1.5">
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  <span>Backlinks</span>
-                </span>
-                <span className="text-[11px] tabular-nums text-[#767676] dark:text-[#8A8A8A]">
-                  {backlinks.reduce((sum, b) => sum + b.occurrences.length, 0)} linked
-                </span>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
-                {/* Linked Mentions (Notes linking TO the active note) */}
-                <section className="space-y-1.5">
-                  <div className="flex items-center justify-between px-1 text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
-                    <span>Linked Mentions</span>
-                    <span className="tabular-nums">{backlinks.length}</span>
-                  </div>
-
-                  {backlinks.length === 0 ? (
-                    <p className="px-1.5 py-2 text-[12px] leading-relaxed text-[#767676] dark:text-[#8A8A8A]">
-                      No notes link to <span className="font-medium text-[#444444] dark:text-[#CCCCCC]">[[{getNoteStem(activeFile.name)}]]</span> yet.
-                    </p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {backlinks.map((entry) => (
-                        <div
-                          key={entry.sourceFile.id}
-                          className="rounded-lg bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] overflow-hidden"
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onJumpToNoteLine(
-                                entry.sourceFile.id,
-                                entry.occurrences[0]?.line ?? 1
-                              )
-                            }
-                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-black/[0.035] dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
-                          >
-                            <span className="flex items-center gap-1.5 min-w-0">
-                              <FileText className="w-3.5 h-3.5 shrink-0 text-[#0067C0] dark:text-[#60CDFF]" />
-                              <span className="text-[12.5px] font-medium text-[#1A1A1A] dark:text-[#F3F3F3] truncate">
-                                {getNoteStem(entry.sourceFile.name)}
-                              </span>
-                            </span>
-                            <span className="text-[11px] tabular-nums text-[#767676] dark:text-[#8A8A8A] shrink-0">
-                              {entry.occurrences.length}
-                            </span>
-                          </button>
-                          <div className="border-t border-black/[0.045] dark:border-white/[0.045] divide-y divide-black/[0.04] dark:divide-white/[0.04]">
-                            {entry.occurrences.map((occ, idx) => (
-                              <button
-                                key={`${entry.sourceFile.id}-${occ.line}-${idx}`}
-                                type="button"
-                                onClick={() => onJumpToNoteLine(entry.sourceFile.id, occ.line)}
-                                className="w-full px-2.5 py-1.5 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
-                                title={`Open ${entry.sourceFile.name} at line ${occ.line}`}
-                              >
-                                <div className="text-[10.5px] text-[#767676] dark:text-[#8A8A8A] tabular-nums">
-                                  Line {occ.line}
-                                  {entry.sourceFile.parentId ? ` · ${entry.sourceFile.parentId}` : ''}
-                                </div>
-                                <div className="text-[11.5px] text-[#3A3A3A] dark:text-[#CCCCCC] line-clamp-2 break-words mt-0.5">
-                                  {occ.snippet}
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* Outgoing Links (Links inside the active note) */}
-                <section className="space-y-1.5">
-                  <div className="flex items-center justify-between px-1 text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
-                    <span>Outgoing Links</span>
-                    <span className="tabular-nums">{outgoingLinks.length}</span>
-                  </div>
-
-                  {outgoingLinks.length === 0 ? (
-                    <p className="px-1.5 py-1 text-[12px] text-[#767676] dark:text-[#8A8A8A]">
-                      Type <span className="font-mono">[[Note]]</span> to link another note.
-                    </p>
-                  ) : (
-                    <div className="space-y-1">
-                      {outgoingLinks.map((out) => (
-                        <button
-                          key={`${out.target}-${out.heading ?? ''}`}
-                          type="button"
-                          onClick={() => onOpenWikiLink(out.target, out.heading)}
-                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] hover:border-[#0067C0]/40 dark:hover:border-[#60CDFF]/40 text-left transition-colors cursor-pointer"
-                          title={
-                            out.resolvedNode
-                              ? `Open "${out.resolvedNode.name}"`
-                              : `Create & open "${out.target}.md"`
-                          }
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            {out.resolvedNode ? (
-                              <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-[#0067C0] dark:text-[#60CDFF]" />
-                            ) : (
-                              <FilePlus2 className="w-3.5 h-3.5 shrink-0 text-[#767676] dark:text-[#8A8A8A]" />
-                            )}
-                            <span
-                              className={`text-[12.5px] truncate ${
-                                out.resolvedNode
-                                  ? 'font-medium text-[#1A1A1A] dark:text-[#F3F3F3]'
-                                  : 'text-[#6B6B6B] dark:text-[#A4A4A4]'
-                              }`}
-                            >
-                              {out.displayLabel}
-                            </span>
-                          </span>
-                          <span className="text-[10.5px] text-[#767676] dark:text-[#8A8A8A] shrink-0">
-                            {out.resolvedNode ? `Ln ${out.line}` : 'Create'}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* Unlinked Mentions */}
-                {unlinkedMentions.length > 0 && (
-                  <section className="space-y-1.5">
-                    <div className="flex items-center justify-between px-1 text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
-                      <span>Unlinked Mentions</span>
-                      <span className="tabular-nums">{unlinkedMentions.length}</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {unlinkedMentions.map((mention, idx) => (
-                        <div
-                          key={`${mention.sourceFile.id}-${mention.from}-${idx}`}
-                          className="rounded-lg bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] p-2 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onJumpToNoteLine(mention.sourceFile.id, mention.line)}
-                              className="text-[12px] font-medium text-[#1A1A1A] dark:text-[#F3F3F3] hover:text-[#0067C0] dark:hover:text-[#60CDFF] truncate cursor-pointer"
-                            >
-                              {getNoteStem(mention.sourceFile.name)}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onLinkUnlinkedMention(mention)}
-                              title={`Convert "${mention.matchedText}" to [[${getNoteStem(activeFile.name)}]]`}
-                              className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[#0067C0]/10 dark:bg-[#60CDFF]/15 text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/18 dark:hover:bg-[#60CDFF]/22 shrink-0 cursor-pointer"
-                            >
-                              <Link2 className="w-3 h-3" />
-                              <span>Link</span>
-                            </button>
-                          </div>
-                          <div className="text-[11.5px] text-[#5C5C5C] dark:text-[#A8A8A8] line-clamp-2 break-words">
-                            {mention.snippet}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-              </div>
-            </div>
-          )}
-        </aside>
+      {!hideInspector && (
+        <WorkspaceInspectorRail
+          activeFile={activeFile}
+          workspaceNodes={workspaceNodes}
+          outlineOpen={outlineOpen}
+          backlinksOpen={backlinksOpen}
+          onJumpToHeading={jumpToHeading}
+          onOpenWikiLink={onOpenWikiLink}
+          onJumpToNoteLine={onJumpToNoteLine}
+          onLinkUnlinkedMention={onLinkUnlinkedMention}
+        />
       )}
     </div>
   );

@@ -83,6 +83,7 @@ interface HybridMarkdownEditorProps {
   onSaveShortcut: () => void;
   onUndoShortcut: () => void;
   onRedoShortcut: () => void;
+  compact?: boolean;
 }
 
 // Inline interactive checkbox widget for `- [ ]` / `- [x]`
@@ -1987,6 +1988,7 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
       onSaveShortcut,
       onUndoShortcut,
       onRedoShortcut,
+      compact = false,
     },
     ref
   ) => {
@@ -2418,13 +2420,17 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
 
     return (
       <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-[#272727] relative">
-        <div className="flex items-center justify-between px-6 py-1.5 border-b border-black/[0.045] dark:border-white/[0.045] text-[11.5px] text-[#767676] dark:text-[#8E8E8E] bg-[#FAFAFC] dark:bg-[#242426] shrink-0">
-          <span>Live Hybrid Editor</span>
-          <span>Type [[ to link notes · Click any formatted element to edit</span>
-        </div>
+        {!compact && (
+          <div className="flex items-center justify-between px-6 py-1.5 border-b border-black/[0.045] dark:border-white/[0.045] text-[11.5px] text-[#767676] dark:text-[#8E8E8E] bg-[#FAFAFC] dark:bg-[#242426] shrink-0">
+            <span>Live Hybrid Editor</span>
+            <span>Type [[ to link notes · Click any formatted element to edit</span>
+          </div>
+        )}
         <div
           ref={hostRef}
-          className="cm-hybrid-host flex-1 min-h-0 overflow-y-auto cursor-text"
+          className={`cm-hybrid-host flex-1 min-h-0 overflow-y-auto cursor-text ${
+            compact ? 'is-compact' : ''
+          }`}
           onClick={(e) => {
             if (e.target === hostRef.current) {
               viewRef.current?.focus();

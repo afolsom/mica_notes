@@ -355,6 +355,11 @@
   caret-color: var(--accent);
 }
 
+.cm-hybrid-host.is-compact .cm-content {
+  max-width: none;
+  padding: 1.1rem 1.35rem 4rem;
+}
+
 .cm-hybrid-host .cm-line {
   padding: 1px 0;
 }

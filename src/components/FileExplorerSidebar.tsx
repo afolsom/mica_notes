@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Columns2,
   Copy,
   Download,
   FilePlus2,
@@ -44,6 +45,7 @@ interface FileExplorerSidebarProps {
   nodes: WorkspaceNode[];
   tree: TreeNode[];
   activeFileId: string | null;
+  visiblePaneFileIds?: Set<string>;
   expandedFolders: Set<string>;
   onToggleFolder: (folderId: string) => void;
   onExpandAll: () => void;
@@ -51,6 +53,7 @@ interface FileExplorerSidebarProps {
   sortMode: SortMode;
   onChangeSortMode: (mode: SortMode) => void;
   onSelectFile: (fileId: string) => void;
+  onOpenInSplitPane?: (fileId: string) => void;
   onCreateNode: (type: 'file' | 'folder', parentId: string | null, name: string) => void;
   onRenameNode: (nodeId: string, newName: string) => void;
   onMoveNode: (sourceId: string, targetFolderId: string | null) => void;
@@ -82,6 +85,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   nodes,
   tree,
   activeFileId,
+  visiblePaneFileIds,
   expandedFolders,
   onToggleFolder,
   onExpandAll,
@@ -89,6 +93,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   sortMode,
   onChangeSortMode,
   onSelectFile,
+  onOpenInSplitPane,
   onCreateNode,
   onRenameNode,
   onMoveNode,
@@ -257,10 +262,13 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     setContextMenu({ node, x, y });
   };
 
-  const handleDragStart = (e: React.DragEvent, nodeId: string) => {
-    setDraggedId(nodeId);
-    e.dataTransfer.setData('text/plain', nodeId);
-    e.dataTransfer.effectAllowed = 'move';
+  const handleDragStart = (e: React.DragEvent, node: WorkspaceNode) => {
+    setDraggedId(node.id);
+    e.dataTransfer.setData('text/plain', node.id);
+    if (node.type === 'file') {
+      e.dataTransfer.setData('application/x-mica-note-id', node.id);
+    }
+    e.dataTransfer.effectAllowed = 'copyMove';
   };
 
   const handleDragEnd = () => {
@@ -332,7 +340,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
         <div key={node.id}>
           <div
             draggable={!isRenaming}
-            onDragStart={(e) => handleDragStart(e, node.id)}
+            onDragStart={(e) => handleDragStart(e, node)}
             onDragEnd={handleDragEnd}
             onDragOver={(e) => {
               if (!isFolder) return;
@@ -397,6 +405,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                 className={`w-4 h-4 shrink-0 ${
                   isActive
                     ? 'text-[#0067C0] dark:text-[#60CDFF]'
+                    : visiblePaneFileIds?.has(node.id)
+                    ? 'text-[#0067C0]/70 dark:text-[#60CDFF]/75'
                     : 'text-[#6E6E6E] dark:text-[#8E8E8E]'
                 }`}
               />
@@ -1074,6 +1084,21 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
 
           {contextMenu.node.type === 'file' && (
             <>
+              {onOpenInSplitPane && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = contextMenu.node.id;
+                    setContextMenu(null);
+                    onOpenInSplitPane(id);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                >
+                  <Columns2 className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
+                  <span>Open in Split Pane</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {

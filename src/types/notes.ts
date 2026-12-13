@@ -82,6 +82,8 @@ export interface FSAFileHandle {
   }>;
 }
 
+export type FSAPermissionState = 'granted' | 'denied' | 'prompt';
+
 export interface FSADirectoryHandle {
   kind: 'directory';
   name: string;
@@ -89,6 +91,8 @@ export interface FSADirectoryHandle {
   getFileHandle: (name: string, options?: { create?: boolean }) => Promise<FSAFileHandle>;
   getDirectoryHandle: (name: string, options?: { create?: boolean }) => Promise<FSADirectoryHandle>;
   removeEntry: (name: string, options?: { recursive?: boolean }) => Promise<void>;
+  queryPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<FSAPermissionState>;
+  requestPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<FSAPermissionState>;
 }
 
 declare global {

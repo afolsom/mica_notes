@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, FolderOpen, Info, X } from 'lucide-react';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { FormatToolbar } from './components/FormatToolbar';
 import type { LinkInsertPayload } from './components/LinkEditorDialog';
@@ -54,6 +54,7 @@ import { DEFAULT_WORKSPACE_NODES } from './utils/defaultWorkspace';
 import {
   buildTree,
   canPickLocalDirectory,
+  clearLastDirectoryHandle,
   createFolderOnDisk,
   deleteEntryOnDisk,
   downloadSingleFile,
@@ -61,11 +62,15 @@ import {
   exportWorkspaceZip,
   getBaseName,
   joinPath,
+  loadLastDirectoryHandle,
   moveFileOnDisk,
   moveFolderOnDisk,
   parseImportedFileList,
+  queryDirectoryPermission,
   readLocalDirectoryRecursive,
+  requestDirectoryPermission,
   sanitizeName,
+  saveLastDirectoryHandle,
   writeFileToDisk,
 } from './utils/localFs';
 import {
@@ -86,6 +91,43 @@ import { looksLikeUrl } from './utils/urlUtils';
 
 const STORAGE_KEY_NODES = 'mica_notes_workspace_v1';
 const STORAGE_KEY_PREFS = 'mica_notes_prefs_v2';
+const STORAGE_KEY_DISK_SESSION = 'mica_notes_disk_session_v1';
+
+interface DiskSessionState {
+  folderName: string;
+  activeFileId: string | null;
+  openTabIds: string[];
+}
+
+function loadDiskSession(): DiskSessionState | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_DISK_SESSION);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DiskSessionState>;
+    if (typeof parsed.folderName !== 'string') return null;
+    return {
+      folderName: parsed.folderName,
+      activeFileId: typeof parsed.activeFileId === 'string' ? parsed.activeFileId : null,
+      openTabIds: Array.isArray(parsed.openTabIds)
+        ? parsed.openTabIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveDiskSession(session: DiskSessionState | null): void {
+  try {
+    if (!session) {
+      localStorage.removeItem(STORAGE_KEY_DISK_SESSION);
+    } else {
+      localStorage.setItem(STORAGE_KEY_DISK_SESSION, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface HistoryEntry {
   past: string[];
@@ -136,6 +178,8 @@ export default function App() {
   const [storageSource, setStorageSource] = useState<StorageSource>('browser');
   const [diskRootHandle, setDiskRootHandle] = useState<FSADirectoryHandle | null>(null);
   const [localFolderName, setLocalFolderName] = useState<string | null>(null);
+  const [pendingRestoreHandle, setPendingRestoreHandle] = useState<FSADirectoryHandle | null>(null);
+  const [reconnectingSavedFolder, setReconnectingSavedFolder] = useState<boolean>(false);
 
   const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
     const first = initialNodes.find((n) => n.type === 'file');
@@ -1734,6 +1778,162 @@ export default function App() {
     [storageSource, diskRootHandle, openFile, showNotice]
   );
 
+  // Mount a browser FileSystemDirectoryHandle, persist it in IndexedDB, and optionally restore last open tabs
+  const mountLocalDirectoryHandle = useCallback(
+    async (
+      dirHandle: FSADirectoryHandle,
+      options: { silent?: boolean; restoreSession?: boolean } = {}
+    ) => {
+      const { silent = false, restoreSession = true } = options;
+      const diskNodes = await readLocalDirectoryRecursive(dirHandle);
+
+      setDiskRootHandle(dirHandle);
+      setLocalFolderName(dirHandle.name);
+      setStorageSource('disk');
+      setPendingRestoreHandle(null);
+      setNodes(diskNodes);
+      setDirtyFileIds(new Set());
+      historyRef.current.clear();
+
+      // Persist handle so next launch can automatically reopen this folder
+      saveLastDirectoryHandle(dirHandle).catch(() => {});
+
+      const topFolders = diskNodes
+        .filter((n) => n.type === 'folder' && n.parentId === null)
+        .map((n) => n.id);
+      setExpandedFolders(new Set(topFolders));
+
+      const fileIds = new Set(diskNodes.filter((n) => n.type === 'file').map((n) => n.id));
+      const savedSession = restoreSession ? loadDiskSession() : null;
+      const matchingSession =
+        savedSession && savedSession.folderName === dirHandle.name ? savedSession : null;
+
+      const restoredTabs = matchingSession
+        ? matchingSession.openTabIds.filter((id) => fileIds.has(id))
+        : [];
+      const restoredActive =
+        matchingSession?.activeFileId && fileIds.has(matchingSession.activeFileId)
+          ? matchingSession.activeFileId
+          : restoredTabs[0] ?? diskNodes.find((n) => n.type === 'file')?.id ?? null;
+
+      if (restoredActive) {
+        const finalTabs = restoredTabs.includes(restoredActive)
+          ? restoredTabs
+          : [...restoredTabs, restoredActive];
+        setOpenTabIds(finalTabs);
+        setActiveFileId(restoredActive);
+      } else {
+        setOpenTabIds([]);
+        setActiveFileId(null);
+      }
+
+      if (!silent) {
+        const fileCount = diskNodes.filter((n) => n.type === 'file').length;
+        showNotice(
+          `Connected to "${dirHandle.name}"`,
+          'success',
+          `Loaded ${fileCount} local Markdown ${fileCount === 1 ? 'file' : 'files'}. Edits save directly to your machine.`
+        );
+      }
+    },
+    [showNotice]
+  );
+
+  // Remember open tabs & active note for the connected local folder
+  useEffect(() => {
+    if (storageSource !== 'disk' || !localFolderName) return;
+    saveDiskSession({
+      folderName: localFolderName,
+      activeFileId,
+      openTabIds,
+    });
+  }, [storageSource, localFolderName, activeFileId, openTabIds]);
+
+  // Browser/PWA startup: automatically reopen the last connected local folder if permission persists,
+  // or show a one-click Reopen bar if the browser requires a user gesture to re-grant access.
+  useEffect(() => {
+    if (window.micaDesktop?.isDesktop) return;
+    let cancelled = false;
+
+    const restoreLastFolder = async () => {
+      const savedHandle = await loadLastDirectoryHandle();
+      if (!savedHandle || cancelled) return;
+
+      const perm = await queryDirectoryPermission(savedHandle, 'readwrite');
+      if (cancelled) return;
+
+      if (perm === 'granted') {
+        try {
+          await mountLocalDirectoryHandle(savedHandle, { silent: true, restoreSession: true });
+        } catch (err) {
+          if (cancelled) return;
+          if (err instanceof DOMException && err.name === 'NotFoundError') {
+            clearLastDirectoryHandle().catch(() => {});
+            showNotice(
+              `Previous folder "${savedHandle.name}" was moved or deleted`,
+              'warning',
+              'Use Open Local Folder to choose a folder again.'
+            );
+          } else {
+            setPendingRestoreHandle(savedHandle);
+          }
+        }
+      } else if (perm === 'prompt') {
+        setPendingRestoreHandle(savedHandle);
+      }
+    };
+
+    restoreLastFolder().catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mountLocalDirectoryHandle, showNotice]);
+
+  const handleReconnectSavedFolder = useCallback(async () => {
+    if (!pendingRestoreHandle || reconnectingSavedFolder) return;
+    setReconnectingSavedFolder(true);
+    try {
+      const perm = await requestDirectoryPermission(pendingRestoreHandle, 'readwrite');
+      if (perm === 'granted') {
+        await mountLocalDirectoryHandle(pendingRestoreHandle, {
+          silent: false,
+          restoreSession: true,
+        });
+      } else {
+        showNotice(
+          `Permission needed to reopen "${pendingRestoreHandle.name}"`,
+          'info',
+          'Grant folder access when prompted, or pick a folder with Open Local Folder.'
+        );
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotFoundError') {
+        clearLastDirectoryHandle().catch(() => {});
+        setPendingRestoreHandle(null);
+        showNotice(
+          `Folder "${pendingRestoreHandle.name}" could not be found`,
+          'warning',
+          'It may have been moved or renamed. Use Open Local Folder to select it again.'
+        );
+      } else {
+        showNotice(
+          'Could not reopen saved folder',
+          'error',
+          err instanceof Error ? err.message : undefined
+        );
+      }
+    } finally {
+      setReconnectingSavedFolder(false);
+    }
+  }, [pendingRestoreHandle, reconnectingSavedFolder, mountLocalDirectoryHandle, showNotice]);
+
+  const handleForgetSavedFolder = useCallback(() => {
+    setPendingRestoreHandle(null);
+    clearLastDirectoryHandle().catch(() => {});
+    saveDiskSession(null);
+  }, []);
+
   // Mount real local directory via Electron native dialog OR Browser File System Access API
   const handleOpenLocalFolder = useCallback(async () => {
     if (window.micaDesktop?.isDesktop) {
@@ -1770,34 +1970,7 @@ export default function App() {
         startIn: 'documents',
       });
 
-      const diskNodes = await readLocalDirectoryRecursive(dirHandle);
-      setDiskRootHandle(dirHandle);
-      setLocalFolderName(dirHandle.name);
-      setStorageSource('disk');
-      setNodes(diskNodes);
-      setDirtyFileIds(new Set());
-      historyRef.current.clear();
-
-      const topFolders = diskNodes
-        .filter((n) => n.type === 'folder' && n.parentId === null)
-        .map((n) => n.id);
-      setExpandedFolders(new Set(topFolders));
-
-      const firstFile = diskNodes.find((n) => n.type === 'file');
-      if (firstFile) {
-        setOpenTabIds([firstFile.id]);
-        setActiveFileId(firstFile.id);
-      } else {
-        setOpenTabIds([]);
-        setActiveFileId(null);
-      }
-
-      const fileCount = diskNodes.filter((n) => n.type === 'file').length;
-      showNotice(
-        `Connected to "${dirHandle.name}"`,
-        'success',
-        `Loaded ${fileCount} local Markdown ${fileCount === 1 ? 'file' : 'files'}. Edits save directly to your machine.`
-      );
+      await mountLocalDirectoryHandle(dirHandle, { silent: false, restoreSession: true });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return; // User canceled picker
@@ -1811,7 +1984,7 @@ export default function App() {
         () => fallbackFolderInputRef.current?.click()
       );
     }
-  }, [applyDesktopWorkspace, showNotice]);
+  }, [applyDesktopWorkspace, mountLocalDirectoryHandle, showNotice]);
 
   const handleRefreshDisk = useCallback(async () => {
     if (storageSource === 'electron' && window.micaDesktop) {
@@ -1851,6 +2024,10 @@ export default function App() {
     if (storageSource === 'electron' && window.micaDesktop) {
       window.micaDesktop.disconnectFolder().catch(() => {});
     }
+    clearLastDirectoryHandle().catch(() => {});
+    saveDiskSession(null);
+    setPendingRestoreHandle(null);
+
     const savedBrowserNodes = loadInitialNodes();
     setDiskRootHandle(null);
     setLocalFolderName(null);
@@ -1920,6 +2097,53 @@ export default function App() {
 
       {/* Offline Connectivity Bar (Browser/PWA Mode) */}
       <OfflineIndicator />
+
+      {/* One-Click Reopen Last Local Folder Bar (when browser needs a user click to grant permission) */}
+      {pendingRestoreHandle && storageSource === 'browser' && (
+        <div
+          role="region"
+          aria-label="Reopen last local folder"
+          className="flex items-center justify-between gap-4 px-4 py-2 text-[12.5px] border-b shrink-0 bg-[#EEF5FC] dark:bg-[#1E2E3E] border-[#0067C0]/20 text-[#103E6E] dark:text-[#C4E7FF]"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <FolderOpen className="w-4 h-4 shrink-0 text-[#0067C0] dark:text-[#60CDFF]" />
+            <div className="truncate">
+              <span className="font-semibold">
+                Reopen last folder &ldquo;{pendingRestoreHandle.name}&rdquo;
+              </span>
+              <span className="ml-2 opacity-90 hidden sm:inline">
+                Choose &ldquo;Allow on every visit&rdquo; when prompted so it reopens automatically next time.
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={reconnectingSavedFolder}
+              onClick={handleReconnectSavedFolder}
+              className="h-7 px-3 rounded-md text-[12px] font-medium bg-[#0067C0] hover:bg-[#005A9E] dark:bg-[#60CDFF] dark:hover:bg-[#7AD5FF] text-white dark:text-[#141414] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              {reconnectingSavedFolder ? 'Opening...' : 'Reopen Folder'}
+            </button>
+            <button
+              type="button"
+              onClick={handleForgetSavedFolder}
+              className="h-7 px-2.5 rounded-md text-[12px] font-medium text-[#103E6E] dark:text-[#C4E7FF] hover:bg-black/10 dark:hover:bg-white/10 whitespace-nowrap cursor-pointer"
+            >
+              Forget
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingRestoreHandle(null)}
+              aria-label="Dismiss reconnect bar"
+              className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Non-blocking Windows 11 InfoBar Notification */}
       {notice && (

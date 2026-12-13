@@ -1,4 +1,11 @@
-import { FSADirectoryHandle, FSAFileHandle, SortMode, TreeNode, WorkspaceNode } from '../types/notes';
+import {
+  FSADirectoryHandle,
+  FSAFileHandle,
+  FSAPermissionState,
+  SortMode,
+  TreeNode,
+  WorkspaceNode,
+} from '../types/notes';
 
 export const ALLOWED_EXTENSIONS = ['.md', '.markdown', '.txt'];
 
@@ -75,6 +82,130 @@ export function buildTree(nodes: WorkspaceNode[], sortMode: SortMode): TreeNode[
 export function canPickLocalDirectory(): boolean {
   if (typeof window === 'undefined') return false;
   return typeof window.showDirectoryPicker === 'function';
+}
+
+const HANDLE_DB_NAME = 'mica_notes_fs_handles_v1';
+const HANDLE_STORE_NAME = 'handles';
+const LAST_FOLDER_KEY = 'last_local_folder';
+
+function openHandleDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(HANDLE_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(HANDLE_STORE_NAME)) {
+          db.createObjectStore(HANDLE_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveLastDirectoryHandle(handle: FSADirectoryHandle): Promise<void> {
+  const db = await openHandleDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(HANDLE_STORE_NAME, 'readwrite');
+      tx.objectStore(HANDLE_STORE_NAME).put(handle, LAST_FOLDER_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function loadLastDirectoryHandle(): Promise<FSADirectoryHandle | null> {
+  const db = await openHandleDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(HANDLE_STORE_NAME, 'readonly');
+      const req = tx.objectStore(HANDLE_STORE_NAME).get(LAST_FOLDER_KEY);
+      req.onsuccess = () => {
+        const result = req.result as FSADirectoryHandle | undefined;
+        db.close();
+        if (result && result.kind === 'directory' && typeof result.entries === 'function') {
+          resolve(result);
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function clearLastDirectoryHandle(): Promise<void> {
+  const db = await openHandleDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(HANDLE_STORE_NAME, 'readwrite');
+      tx.objectStore(HANDLE_STORE_NAME).delete(LAST_FOLDER_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function queryDirectoryPermission(
+  handle: FSADirectoryHandle,
+  mode: 'read' | 'readwrite' = 'readwrite'
+): Promise<FSAPermissionState> {
+  try {
+    if (typeof handle.queryPermission === 'function') {
+      return await handle.queryPermission({ mode });
+    }
+    return 'granted';
+  } catch {
+    return 'denied';
+  }
+}
+
+export async function requestDirectoryPermission(
+  handle: FSADirectoryHandle,
+  mode: 'read' | 'readwrite' = 'readwrite'
+): Promise<FSAPermissionState> {
+  try {
+    if (typeof handle.requestPermission === 'function') {
+      return await handle.requestPermission({ mode });
+    }
+    return 'granted';
+  } catch {
+    return 'denied';
+  }
 }
 
 // Read all folders and markdown files recursively from a local FileSystemDirectoryHandle

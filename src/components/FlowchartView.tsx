@@ -49,6 +49,7 @@ import {
   findSnapTargetAtPoint,
   getDefaultShapeSize,
   getPortPoint,
+  isPointInsideShape,
   Point2D,
   SHAPE_COLOR_STYLES,
   snapToGrid,
@@ -143,6 +144,55 @@ const SHAPE_OPTIONS: Array<{ type: FlowchartShapeType; label: string }> = [
 
 const COLOR_KEYS: FlowchartColor[] = ['neutral', 'blue', 'emerald', 'amber', 'rose', 'violet'];
 
+const MIN_ARROW_SPAWN_DISTANCE = 24;
+
+function computeSpawnedNodePlacement(
+  sourceNode: FlowchartNode,
+  startPoint: Point2D,
+  cursorWorld: Point2D,
+  snapEnabled: boolean
+): { x: number; y: number; width: number; height: number; toSide: CardinalSide } | null {
+  const dx = cursorWorld.x - startPoint.x;
+  const dy = cursorWorld.y - startPoint.y;
+  if (Math.hypot(dx, dy) < MIN_ARROW_SPAWN_DISTANCE) return null;
+  if (isPointInsideShape(cursorWorld, sourceNode, 4)) return null;
+
+  const width = sourceNode.width;
+  const height = sourceNode.height;
+
+  let toSide: CardinalSide;
+  let rawX: number;
+  let rawY: number;
+
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    if (dx >= 0) {
+      toSide = 'left';
+      rawX = cursorWorld.x;
+      rawY = cursorWorld.y - height / 2;
+    } else {
+      toSide = 'right';
+      rawX = cursorWorld.x - width;
+      rawY = cursorWorld.y - height / 2;
+    }
+  } else if (dy >= 0) {
+    toSide = 'top';
+    rawX = cursorWorld.x - width / 2;
+    rawY = cursorWorld.y;
+  } else {
+    toSide = 'bottom';
+    rawX = cursorWorld.x - width / 2;
+    rawY = cursorWorld.y - height;
+  }
+
+  return {
+    x: snapEnabled ? snapToGrid(rawX) : rawX,
+    y: snapEnabled ? snapToGrid(rawY) : rawY,
+    width,
+    height,
+    toSide,
+  };
+}
+
 export const FlowchartView: React.FC<FlowchartViewProps> = ({
   documents,
   activeDocId,
@@ -194,6 +244,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
   const dragOpRef = useRef<DragOperation | null>(null);
   const [activeDragPreview, setActiveDragPreview] = useState<{
     kind: DragOperation['kind'];
+    fromNodeId?: string;
     startPoint?: Point2D;
     fromSide?: CardinalSide;
     cursorWorld?: Point2D;
@@ -377,34 +428,70 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
     });
   }, []);
 
-  const handleWheel = useCallback((e: React.WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
+  const hasActiveDoc = Boolean(activeDoc);
+
+  useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
 
-    // Trackpad pinch or standard mouse wheel zoom; Shift+wheel pans horizontally
-    if (e.shiftKey) {
-      setViewport((prev) => ({
-        ...prev,
-        x: prev.x - e.deltaY,
-      }));
-      return;
-    }
+    const normalizeWheelDelta = (delta: number, deltaMode: number): number => {
+      if (deltaMode === 1) return delta * 24; // DOM_DELTA_LINE
+      if (deltaMode === 2) return delta * 240; // DOM_DELTA_PAGE
+      return delta; // DOM_DELTA_PIXEL
+    };
 
-    const factor = e.deltaY < 0 ? 1.1 : 0.91;
-    setViewport((prev) => {
-      const nextScale = Math.max(0.2, Math.min(2.5, prev.scale * factor));
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        x: px - (px - prev.x) * ratio,
-        y: py - (py - prev.y) * ratio,
-      };
-    });
-  }, []);
+    const onWheel = (e: WheelEvent) => {
+      if (
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLInputElement
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+
+      const rawDeltaY = normalizeWheelDelta(e.deltaY, e.deltaMode);
+      const rawDeltaX = normalizeWheelDelta(e.deltaX, e.deltaMode);
+
+      // Shift+wheel pans horizontally (some browsers map Shift+wheel into deltaX)
+      if (e.shiftKey) {
+        const panDelta = rawDeltaX !== 0 ? rawDeltaX : rawDeltaY;
+        if (panDelta === 0) return;
+        setViewport((prev) => ({
+          ...prev,
+          x: prev.x - panDelta,
+        }));
+        return;
+      }
+
+      if (rawDeltaY === 0) return;
+
+      const rect = svg.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+
+      // Scale smoothly by normalized wheel distance so notched mice, high-resolution
+      // smooth-scroll wheels, and trackpad pinch all produce gentle, consistent zoom steps.
+      const clampedDelta = Math.max(-120, Math.min(120, rawDeltaY));
+      const sensitivity = e.ctrlKey ? 0.004 : 0.00075;
+      const factor = Math.exp(-clampedDelta * sensitivity);
+
+      setViewport((prev) => {
+        const nextScale = Math.max(0.2, Math.min(2.5, prev.scale * factor));
+        const ratio = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: px - (px - prev.x) * ratio,
+          y: py - (py - prev.y) * ratio,
+        };
+      });
+    };
+
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      svg.removeEventListener('wheel', onWheel);
+    };
+  }, [hasActiveDoc]);
 
   const getViewportCenterWorld = useCallback((): Point2D => {
     const svg = svgRef.current;
@@ -614,6 +701,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
       };
       setActiveDragPreview({
         kind: 'draw-arrow',
+        fromNodeId: node.id,
         startPoint: startPt,
         fromSide: side,
         cursorWorld: worldPt,
@@ -660,6 +748,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
     setSelectedEdgeId(null);
     setActiveDragPreview({
       kind: 'draw-arrow',
+      fromNodeId: node.id,
       startPoint: startPt,
       fromSide: side,
       cursorWorld: worldPt,
@@ -800,6 +889,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
       op.snapTarget = snap;
       setActiveDragPreview({
         kind: 'draw-arrow',
+        fromNodeId: op.fromNodeId,
         startPoint: op.startPoint,
         fromSide: op.fromSide,
         cursorWorld: op.cursorWorld,
@@ -837,7 +927,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
       // ignore if not captured
     }
 
-    if (!activeDoc) return;
+    if (!activeDoc || e.type === 'pointercancel') return;
 
     if (op.kind === 'pan') {
       if (!op.moved) {
@@ -853,25 +943,73 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
       return;
     }
 
-    if (op.kind === 'draw-arrow' && op.snapTarget) {
-      const target = op.snapTarget;
-      const newEdge: FlowchartEdge = {
-        id: createId('edge'),
-        fromNodeId: op.fromNodeId,
-        toNodeId: target.nodeId,
-        fromAnchor: op.fromAnchor,
-        toAnchor: target.anchor,
-        routing: 'curved',
-        arrowMode: 'forward',
-      };
-      commitDocChange((doc) => ({
-        ...doc,
-        edges: [...doc.edges, newEdge],
-      }));
-      setSelectedEdgeId(newEdge.id);
-      setSelectedNodeId(null);
-      if (toolMode === 'connect') {
-        setToolMode('select');
+    if (op.kind === 'draw-arrow') {
+      if (op.snapTarget) {
+        const target = op.snapTarget;
+        const newEdge: FlowchartEdge = {
+          id: createId('edge'),
+          fromNodeId: op.fromNodeId,
+          toNodeId: target.nodeId,
+          fromAnchor: op.fromAnchor,
+          toAnchor: target.anchor,
+          routing: 'curved',
+          arrowMode: 'forward',
+        };
+        commitDocChange((doc) => ({
+          ...doc,
+          edges: [...doc.edges, newEdge],
+        }));
+        setSelectedEdgeId(newEdge.id);
+        setSelectedNodeId(null);
+        if (toolMode === 'connect') {
+          setToolMode('select');
+        }
+        return;
+      }
+
+      // Released on open canvas: auto-create a new shape copying the source shape's style
+      const sourceNode = nodeMap.get(op.fromNodeId);
+      if (sourceNode) {
+        const placement = computeSpawnedNodePlacement(
+          sourceNode,
+          op.startPoint,
+          op.cursorWorld,
+          snapToGridEnabled
+        );
+        if (placement) {
+          const newNode: FlowchartNode = {
+            id: createId('shape'),
+            shape: sourceNode.shape,
+            x: placement.x,
+            y: placement.y,
+            width: placement.width,
+            height: placement.height,
+            label: '',
+            color: sourceNode.color,
+            linkedNoteId: null,
+          };
+          const newEdge: FlowchartEdge = {
+            id: createId('edge'),
+            fromNodeId: sourceNode.id,
+            toNodeId: newNode.id,
+            fromAnchor: op.fromAnchor,
+            toAnchor: 'auto',
+            routing: 'curved',
+            arrowMode: 'forward',
+          };
+          commitDocChange((doc) => ({
+            ...doc,
+            nodes: [...doc.nodes, newNode],
+            edges: [...doc.edges, newEdge],
+          }));
+          setSelectedNodeId(newNode.id);
+          setSelectedEdgeId(null);
+          setEditingNodeId(newNode.id);
+          setEditingTextDraft('');
+          if (toolMode === 'connect') {
+            setToolMode('select');
+          }
+        }
       }
       return;
     }
@@ -1294,7 +1432,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
           </div>
 
           <div className="text-[11.5px] text-[#6B6B6B] dark:text-[#9A9A9A] whitespace-nowrap shrink-0 hidden lg:block">
-            Double-click canvas to add box · Drag edge dots to attach arrows
+            Double-click canvas to add box · Drag edge dots to connect or create a linked shape
           </div>
         </div>
       </div>
@@ -1389,7 +1527,6 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
         <div className="flex-1 min-w-0 min-h-0 relative bg-[#FBFBFD] dark:bg-[#202022]">
           <svg
             ref={svgRef}
-            onWheel={handleWheel}
             onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
@@ -1782,7 +1919,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                               }`}
                               strokeWidth={2}
                             >
-                              <title>Drag to attach clinging arrow</title>
+                              <title>Drag to connect or release on canvas to create a new shape</title>
                             </circle>
                           );
                         })}
@@ -1791,27 +1928,130 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                 })}
               </g>
 
+              {/* Ghost Shape Preview when dragging a new arrow onto open canvas */}
+              {activeDragPreview?.kind === 'draw-arrow' &&
+                !activeDragPreview.snapTarget &&
+                activeDragPreview.fromNodeId &&
+                activeDragPreview.startPoint &&
+                activeDragPreview.cursorWorld &&
+                (() => {
+                  const src = nodeMap.get(activeDragPreview.fromNodeId);
+                  if (!src) return null;
+                  const placement = computeSpawnedNodePlacement(
+                    src,
+                    activeDragPreview.startPoint,
+                    activeDragPreview.cursorWorld,
+                    snapToGridEnabled
+                  );
+                  if (!placement) return null;
+                  const ghostStyle = SHAPE_COLOR_STYLES[src.color] ?? SHAPE_COLOR_STYLES.neutral;
+                  return (
+                    <g
+                      transform={`translate(${placement.x}, ${placement.y})`}
+                      className="pointer-events-none opacity-65"
+                    >
+                      {src.shape === 'decision' ? (
+                        <polygon
+                          points={`${placement.width / 2},0 ${placement.width},${placement.height / 2} ${placement.width / 2},${placement.height} 0,${placement.height / 2}`}
+                          strokeWidth={1.6}
+                          strokeDasharray="5 4"
+                          className={`${ghostStyle.fillClass} stroke-[#0067C0] dark:stroke-[#60CDFF]`}
+                        />
+                      ) : src.shape === 'pill' ? (
+                        <rect
+                          x={0}
+                          y={0}
+                          width={placement.width}
+                          height={placement.height}
+                          rx={placement.height / 2}
+                          ry={placement.height / 2}
+                          strokeWidth={1.6}
+                          strokeDasharray="5 4"
+                          className={`${ghostStyle.fillClass} stroke-[#0067C0] dark:stroke-[#60CDFF]`}
+                        />
+                      ) : (
+                        <rect
+                          x={0}
+                          y={0}
+                          width={placement.width}
+                          height={placement.height}
+                          rx={10}
+                          ry={10}
+                          strokeWidth={1.6}
+                          strokeDasharray="5 4"
+                          className={`${ghostStyle.fillClass} stroke-[#0067C0] dark:stroke-[#60CDFF]`}
+                        />
+                      )}
+                      {src.shape === 'note' && (
+                        <line
+                          x1={14}
+                          y1={10}
+                          x2={Math.min(placement.width - 14, 54)}
+                          y2={10}
+                          strokeWidth={2.5}
+                          strokeLinecap="round"
+                          className="stroke-[#0067C0]/70 dark:stroke-[#60CDFF]/70"
+                        />
+                      )}
+                    </g>
+                  );
+                })()}
+
               {/* Live Draft Arrow Preview while Dragging */}
               {(activeDragPreview?.kind === 'draw-arrow' ||
                 activeDragPreview?.kind === 'reconnect-edge') &&
                 activeDragPreview.startPoint &&
                 activeDragPreview.fromSide &&
-                activeDragPreview.cursorWorld && (
-                  <path
-                    d={computeDraftArrowPath(
-                      activeDragPreview.startPoint,
-                      activeDragPreview.fromSide,
-                      activeDragPreview.cursorWorld,
-                      activeDragPreview.snapTarget?.side
-                    )}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2.2}
-                    strokeDasharray={activeDragPreview.snapTarget ? undefined : '5 4'}
-                    markerEnd="url(#flow-arrow-end)"
-                    className="text-[#0067C0] dark:text-[#60CDFF] pointer-events-none"
-                  />
-                )}
+                activeDragPreview.cursorWorld && (() => {
+                  let previewEnd = activeDragPreview.cursorWorld;
+                  let previewEndSide = activeDragPreview.snapTarget?.side;
+
+                  if (
+                    activeDragPreview.kind === 'draw-arrow' &&
+                    !activeDragPreview.snapTarget &&
+                    activeDragPreview.fromNodeId
+                  ) {
+                    const src = nodeMap.get(activeDragPreview.fromNodeId);
+                    if (src) {
+                      const placement = computeSpawnedNodePlacement(
+                        src,
+                        activeDragPreview.startPoint,
+                        activeDragPreview.cursorWorld,
+                        snapToGridEnabled
+                      );
+                      if (placement) {
+                        previewEndSide = placement.toSide;
+                        previewEnd = getPortPoint(
+                          {
+                            ...src,
+                            x: placement.x,
+                            y: placement.y,
+                            width: placement.width,
+                            height: placement.height,
+                          },
+                          placement.toSide
+                        );
+                      }
+                    }
+                  }
+
+                  return (
+                    <path
+                      d={computeDraftArrowPath(
+                        activeDragPreview.startPoint,
+                        activeDragPreview.fromSide,
+                        previewEnd,
+                        previewEndSide
+                      )}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2.2}
+                      strokeDasharray={activeDragPreview.snapTarget ? undefined : '5 4'}
+                      markerEnd="url(#flow-arrow-end)"
+                      className="text-[#0067C0] dark:text-[#60CDFF] pointer-events-none"
+                    />
+                  );
+                })()}
             </g>
           </svg>
 

@@ -1702,6 +1702,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                         <g
                           transform={`translate(${node.width - 24}, 6)`}
                           onPointerDown={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             onOpenNote(linkedFile.id);

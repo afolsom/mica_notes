@@ -18,7 +18,7 @@ import {
 import { markdown } from '@codemirror/lang-markdown';
 import { GFM } from '@lezer/markdown';
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
-import { languages } from '@codemirror/language-data';
+import { SUPPORTED_CODE_LANGUAGES } from '../utils/cmCodeLanguages';
 import { tags } from '@lezer/highlight';
 import { defaultKeymap } from '@codemirror/commands';
 import katex from 'katex';
@@ -2003,6 +2003,16 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
       [workspaceNodes]
     );
 
+    const wikiMetadataKey = useMemo(
+      () =>
+        `${activeParentId ?? ''}\u0000` +
+        wikiFiles.map((n) => `${n.id}\u0001${n.name}\u0001${n.parentId ?? ''}`).join('\u0002'),
+      [wikiFiles, activeParentId]
+    );
+    const latestWikiFilesRef = useRef<WorkspaceNode[]>(wikiFiles);
+    latestWikiFilesRef.current = wikiFiles;
+    const lastDispatchedWikiKeyRef = useRef<string>('');
+
     const stemCounts = useMemo(() => {
       const counts = new Map<string, number>();
       for (const f of wikiFiles) {
@@ -2266,13 +2276,16 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
       const state = EditorState.create({
         doc: value,
         extensions: [
-          wikiContextField.init(() => ({
-            nodes: workspaceNodes,
-            activeParentId,
-            onOpenWikiLink: (target, heading) =>
-              callbacksRef.current.onOpenWikiLink?.(target, heading),
-          })),
-          markdown({ extensions: GFM, codeLanguages: languages }),
+          wikiContextField.init(() => {
+            lastDispatchedWikiKeyRef.current = wikiMetadataKey;
+            return {
+              nodes: latestWikiFilesRef.current,
+              activeParentId,
+              onOpenWikiLink: (target, heading) =>
+                callbacksRef.current.onOpenWikiLink?.(target, heading),
+            };
+          }),
+          markdown({ extensions: GFM, codeLanguages: SUPPORTED_CODE_LANGUAGES }),
           syntaxHighlighting(micaCodeHighlightStyle),
           livePreviewField,
           EditorView.lineWrapping,
@@ -2356,19 +2369,21 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [docId]);
 
-    // Sync WikiLink resolution metadata into active CodeMirror instance without remounting
+    // Sync WikiLink resolution metadata only when file list / paths change (never on prose keystrokes)
     useEffect(() => {
       const view = viewRef.current;
       if (!view) return;
+      if (lastDispatchedWikiKeyRef.current === wikiMetadataKey) return;
+      lastDispatchedWikiKeyRef.current = wikiMetadataKey;
       view.dispatch({
         effects: setWikiContextEffect.of({
-          nodes: workspaceNodes,
+          nodes: latestWikiFilesRef.current,
           activeParentId,
           onOpenWikiLink: (target, heading) =>
             callbacksRef.current.onOpenWikiLink?.(target, heading),
         }),
       });
-    }, [workspaceNodes, activeParentId]);
+    }, [wikiMetadataKey, activeParentId]);
 
     // Sync external value updates (e.g., toolbar formatting button, undo/redo, disk refresh)
     useEffect(() => {

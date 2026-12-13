@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { FSADirectoryHandle, FSAFileHandle, SortMode, TreeNode, WorkspaceNode } from '../types/notes';
 
 export const ALLOWED_EXTENSIONS = ['.md', '.markdown', '.txt'];
@@ -226,6 +225,7 @@ export async function exportWorkspaceZip(
   nodes: WorkspaceNode[],
   workspaceName: string
 ): Promise<void> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
 
   nodes.forEach((node) => {

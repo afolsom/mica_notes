@@ -36,7 +36,7 @@ export const PWAInstallButton: React.FC = () => {
         className="desktop-no-drag flex items-center gap-1.5 h-8 px-3 rounded-md text-[12.5px] font-medium text-[#333333] dark:text-[#E2E2E2] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#0067C0] dark:focus-visible:outline-[#60CDFF]"
       >
         <Download className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
-        <span className="hidden xl:inline">Install on Windows</span>
+        <span className="hidden xl:inline">Install App</span>
       </button>
 
       {showGuide && (
@@ -56,7 +56,7 @@ export const PWAInstallButton: React.FC = () => {
                 id="install-guide-title"
                 className="text-[15px] font-semibold text-[#1A1A1A] dark:text-[#F3F3F3]"
               >
-                {isIOS ? 'Install Mica Notes on iOS' : 'Install Mica Notes on Windows 11'}
+                {isIOS ? 'Install Mica Notes on iOS' : 'Install Mica Notes for Offline Use'}
               </h2>
               <button
                 type="button"
@@ -74,31 +74,21 @@ export const PWAInstallButton: React.FC = () => {
                 <p>2. Scroll down and select <strong>Add to Home Screen</strong>.</p>
               </div>
             ) : (
-              <div className="p-5 space-y-4 text-[13px] leading-relaxed text-[#444444] dark:text-[#CCCCCC]">
-                <div className="space-y-1.5">
-                  <p className="font-semibold text-[#1A1A1A] dark:text-[#F3F3F3]">
-                    Standalone Windows .exe Installer (Electron)
+              <div className="p-5 space-y-3.5 text-[13px] leading-relaxed text-[#444444] dark:text-[#CCCCCC]">
+                <p>
+                  Install Mica Notes directly from your browser as a standalone desktop app — no developer tools or extra downloads required.
+                </p>
+                <div className="rounded-lg bg-[#F5F5F7] dark:bg-[#1E1E20] border border-black/[0.07] dark:border-white/[0.07] p-3.5 space-y-2">
+                  <p>
+                    <strong>Microsoft Edge:</strong> Click the <strong>App available</strong> icon in the address bar, or open <strong>Menu (…) → Apps → Install Mica Notes</strong>.
                   </p>
                   <p>
-                    Export this project to your Windows PC and run two commands in PowerShell to build a standalone installer with native window controls and Windows Explorer <code>.md</code> file associations:
-                  </p>
-                  <pre className="p-2.5 rounded-lg bg-[#F5F5F7] dark:bg-[#1E1E20] border border-black/[0.07] dark:border-white/[0.07] font-mono text-[12px] text-[#1A1A1A] dark:text-[#EAEAEA] overflow-x-auto">
-{`npm install
-npm run build:win`}
-                  </pre>
-                  <p className="text-[12px] text-[#6B6B6B] dark:text-[#9A9A9A]">
-                    The generated Windows setup installer appears in the <code>release/</code> folder.
+                    <strong>Google Chrome:</strong> Click the <strong>Install</strong> icon on the right side of the address bar, or open <strong>Menu (⋮) → Cast, save, and share → Install Mica Notes</strong>.
                   </p>
                 </div>
-
-                <div className="pt-3 border-t border-black/[0.07] dark:border-white/[0.07] space-y-1">
-                  <p className="font-semibold text-[#1A1A1A] dark:text-[#F3F3F3]">
-                    Quick Offline Install via Edge or Chrome
-                  </p>
-                  <p>
-                    Open this app in a standalone Microsoft Edge or Chrome tab and click the install icon in the address bar (or the <strong>Install App</strong> button here) to pin it offline to your Windows Start Menu.
-                  </p>
-                </div>
+                <p className="text-[12px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+                  Once installed, it launches in its own window, works completely offline, and updates automatically when new features are published.
+                </p>
               </div>
             )}
 

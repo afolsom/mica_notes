@@ -179,8 +179,16 @@ export function parseWikiLinkInner(inner: string): {
   };
 }
 
+const WIKILINK_CACHE = new Map<string, WikiLinkMatch[]>();
+const MAX_WIKILINK_CACHE = 300;
+const EMPTY_WIKILINKS: WikiLinkMatch[] = [];
+
 export function findWikiLinks(markdown: string): WikiLinkMatch[] {
-  if (!markdown || !markdown.includes('[[')) return [];
+  if (!markdown || !markdown.includes('[[')) return EMPTY_WIKILINKS;
+
+  const cached = WIKILINK_CACHE.get(markdown);
+  if (cached) return cached;
+
   const excluded = computeNonProseRanges(markdown);
   const results: WikiLinkMatch[] = [];
 
@@ -216,6 +224,14 @@ export function findWikiLinks(markdown: string): WikiLinkMatch[] {
     }
     i++;
   }
+
+  if (WIKILINK_CACHE.size >= MAX_WIKILINK_CACHE) {
+    const oldestKey = WIKILINK_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      WIKILINK_CACHE.delete(oldestKey);
+    }
+  }
+  WIKILINK_CACHE.set(markdown, results);
 
   return results;
 }
@@ -282,22 +298,75 @@ function getLineInfoAtOffset(text: string, offset: number): { line: number; snip
   return { line, snippet };
 }
 
+function createWikiResolver(nodes: WorkspaceNode[]) {
+  const byRelStem = new Map<string, WorkspaceNode>();
+  const byFolderStem = new Map<string, WorkspaceNode>();
+  const byRootStem = new Map<string, WorkspaceNode>();
+  const byGlobalStem = new Map<string, WorkspaceNode>();
+
+  for (const n of nodes) {
+    if (n.type !== 'file') continue;
+    const relKey = getRelativeNoteStem(n.id).toLowerCase();
+    if (!byRelStem.has(relKey)) {
+      byRelStem.set(relKey, n);
+    }
+    const stemKey = getNoteStem(n.name).toLowerCase();
+    if (!byGlobalStem.has(stemKey)) {
+      byGlobalStem.set(stemKey, n);
+    }
+    if (n.parentId === null) {
+      if (!byRootStem.has(stemKey)) {
+        byRootStem.set(stemKey, n);
+      }
+    } else {
+      const folderStemKey = `${n.parentId}\u0000${stemKey}`;
+      if (!byFolderStem.has(folderStemKey)) {
+        byFolderStem.set(folderStemKey, n);
+      }
+    }
+  }
+
+  return (rawTarget: string, activeFileParentId?: string | null): WorkspaceNode | null => {
+    const cleanTarget = normalizeWikiTarget(rawTarget);
+    if (!cleanTarget) return null;
+    const needle = cleanTarget.toLowerCase();
+
+    const relMatch = byRelStem.get(needle);
+    if (relMatch) return relMatch;
+
+    if (!cleanTarget.includes('/')) {
+      if (activeFileParentId) {
+        const sameFolder = byFolderStem.get(`${activeFileParentId}\u0000${needle}`);
+        if (sameFolder) return sameFolder;
+      }
+      const rootMatch = byRootStem.get(needle);
+      if (rootMatch) return rootMatch;
+
+      return byGlobalStem.get(needle) ?? null;
+    }
+
+    return null;
+  };
+}
+
 export function computeBacklinks(
   activeFile: WorkspaceNode | null,
   nodes: WorkspaceNode[]
 ): BacklinkEntry[] {
   if (!activeFile || activeFile.type !== 'file') return [];
 
+  const resolve = createWikiResolver(nodes);
   const entries: BacklinkEntry[] = [];
 
   for (const node of nodes) {
     if (node.type !== 'file' || node.id === activeFile.id) continue;
     const text = node.content ?? '';
+    if (!text.includes('[[')) continue;
     const links = findWikiLinks(text);
     const occurrences: BacklinkOccurrence[] = [];
 
     for (const link of links) {
-      const resolved = resolveWikiLinkTarget(link.target, nodes, node.parentId);
+      const resolved = resolve(link.target, node.parentId);
       if (resolved && resolved.id === activeFile.id) {
         const info = getLineInfoAtOffset(text, link.from);
         occurrences.push({

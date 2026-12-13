@@ -1,14 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import rehypeHighlight from 'rehype-highlight';
-import rehypeKatex from 'rehype-katex';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowUpRight,
-  Check,
-  Copy,
   FilePlus2,
   FileText,
   FolderOpen,
@@ -20,21 +13,14 @@ import {
   computeOutgoingWikiLinks,
   computeUnlinkedMentions,
   getNoteStem,
-  parseWikiLinkHref,
   preprocessWikiLinksForPreview,
-  resolveWikiLinkTarget,
   UnlinkedMentionEntry,
 } from '../utils/backlinksUtils';
-import { getLanguageLabel } from '../utils/codeLanguages';
-import {
-  extractHeadings,
-  FormatAction,
-  slugifyHeading,
-  toggleTaskCheckboxAtIndex,
-} from '../utils/markdownUtils';
+import { extractHeadings, FormatAction, slugifyHeading } from '../utils/markdownUtils';
 import { stripYamlFrontmatter } from '../utils/frontmatterUtils';
-import { sanitizeSafeHref } from '../utils/urlUtils';
 import { HybridMarkdownEditor } from './HybridMarkdownEditor';
+
+const LazyMarkdownPreviewPane = lazy(() => import('./MarkdownPreviewPane'));
 
 interface MarkdownWorkspaceProps {
   activeFile: WorkspaceNode | null;
@@ -58,59 +44,6 @@ interface MarkdownWorkspaceProps {
   onJumpToNoteLine: (fileId: string, line: number) => void;
   onLinkUnlinkedMention: (mention: UnlinkedMentionEntry) => void;
 }
-
-function extractPlainText(node: React.ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') {
-    return String(node);
-  }
-  if (Array.isArray(node)) {
-    return node.map(extractPlainText).join('');
-  }
-  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
-    return extractPlainText(node.props.children);
-  }
-  return '';
-}
-
-const CodeBlockWithCopy: React.FC<{
-  className?: string;
-  children?: React.ReactNode;
-}> = ({ className, children }) => {
-  const [copied, setCopied] = useState(false);
-  const codeText = extractPlainText(children).replace(/\n$/, '');
-  const langMatch = /language-([\w+-]+)/.exec(className || '');
-  const rawLang = langMatch ? langMatch[1] : '';
-  const langLabel = getLanguageLabel(rawLang);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(codeText);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Clipboard unavailable in restricted contexts
-    }
-  };
-
-  return (
-    <div className="relative group my-4">
-      <div className="flex items-center justify-between px-3.5 py-1.5 rounded-t-lg bg-[#EFEFF2] dark:bg-[#1E1E20] border border-b-0 border-black/[0.08] dark:border-white/[0.08] text-[11.5px] text-[#5C5C5C] dark:text-[#9A9A9A]">
-        <span className="font-medium">{langLabel}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[#444444] dark:text-[#CCCCCC] transition-colors cursor-pointer"
-        >
-          {copied ? <Check className="w-3 h-3 text-[#16A34A]" /> : <Copy className="w-3 h-3" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
-      </div>
-      <pre className="!mt-0 !rounded-t-none">
-        <code className={className}>{children}</code>
-      </pre>
-    </div>
-  );
-};
 
 export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
   activeFile,
@@ -456,9 +389,6 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
     );
   }
 
-  // Track checkbox index sequentially during each render pass of Live Preview
-  let renderedCheckboxIdx = 0;
-
   return (
     <div className="flex flex-1 min-h-0 bg-white dark:bg-[#272727]">
       <div ref={containerRef} className="flex flex-1 min-w-0 min-h-0 relative">
@@ -544,125 +474,24 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
               className="flex-1 overflow-y-auto px-7 md:px-10 py-6"
             >
               {previewContent.trim() ? (
-                <article
-                  className={`md-preview ${viewMode === 'preview' ? 'mx-auto py-2' : ''}`}
+                <Suspense
+                  fallback={
+                    <div className="h-full flex items-center justify-center text-[13px] text-[#767676] dark:text-[#8A8A8A]">
+                      Loading preview renderer...
+                    </div>
+                  }
                 >
-                  <ReactMarkdown
-                    remarkPlugins={[remarkGfm, remarkMath]}
-                    rehypePlugins={[rehypeKatex, [rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-                    components={{
-                      h1: ({ children }) => {
-                        const slug = slugifyHeading(String(children ?? ''));
-                        return <h1 data-heading-slug={slug}>{children}</h1>;
-                      },
-                      h2: ({ children }) => {
-                        const slug = slugifyHeading(String(children ?? ''));
-                        return <h2 data-heading-slug={slug}>{children}</h2>;
-                      },
-                      h3: ({ children }) => {
-                        const slug = slugifyHeading(String(children ?? ''));
-                        return <h3 data-heading-slug={slug}>{children}</h3>;
-                      },
-                      h4: ({ children }) => {
-                        const slug = slugifyHeading(String(children ?? ''));
-                        return <h4 data-heading-slug={slug}>{children}</h4>;
-                      },
-                      pre: ({ children }) => {
-                        const child = React.Children.only(children) as React.ReactElement<{
-                          className?: string;
-                          children?: React.ReactNode;
-                        }>;
-                        if (child && child.props) {
-                          return (
-                            <CodeBlockWithCopy className={child.props.className}>
-                              {child.props.children}
-                            </CodeBlockWithCopy>
-                          );
-                        }
-                        return <pre>{children}</pre>;
-                      },
-                      input: ({ type, checked }) => {
-                        if (type === 'checkbox') {
-                          const currentIdx = renderedCheckboxIdx++;
-                          return (
-                            <input
-                              type="checkbox"
-                              checked={Boolean(checked)}
-                              onChange={() => {
-                                const updated = toggleTaskCheckboxAtIndex(content, currentIdx);
-                                onChangeContent(updated);
-                              }}
-                              aria-label={`Toggle task item ${currentIdx + 1}`}
-                            />
-                          );
-                        }
-                        return <input type={type} defaultChecked={checked} readOnly />;
-                      },
-                      a: ({ href, children }) => {
-                        const safeHref = sanitizeSafeHref(href);
-                        if (!safeHref) {
-                          return <span className="text-[#767676] dark:text-[#8A8A8A]">{children}</span>;
-                        }
-                        const wikiTarget = parseWikiLinkHref(safeHref);
-                        if (wikiTarget) {
-                          const resolved = resolveWikiLinkTarget(
-                            wikiTarget.target,
-                            workspaceNodes,
-                            activeFile?.parentId
-                          );
-                          return (
-                            <a
-                              href={safeHref}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                onOpenWikiLink(wikiTarget.target, wikiTarget.heading);
-                              }}
-                              title={
-                                resolved
-                                  ? `Open "${resolved.name}"${wikiTarget.heading ? ` › ${wikiTarget.heading}` : ''}`
-                                  : `Create & open "${wikiTarget.target}.md"`
-                              }
-                              className={
-                                resolved ? 'md-wikilink' : 'md-wikilink md-wikilink-unresolved'
-                              }
-                            >
-                              {children}
-                            </a>
-                          );
-                        }
-                        if (safeHref.startsWith('#')) {
-                          return (
-                            <a
-                              href={safeHref}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                const targetSlug = safeHref.slice(1).toLowerCase();
-                                const targetEl = previewScrollRef.current?.querySelector(
-                                  `[data-heading-slug="${CSS.escape(targetSlug)}"]`
-                                );
-                                targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                              }}
-                            >
-                              {children}
-                            </a>
-                          );
-                        }
-                        const isMailto = safeHref.startsWith('mailto:');
-                        return (
-                          <a
-                            href={safeHref}
-                            target={isMailto ? undefined : '_blank'}
-                            rel={isMailto ? undefined : 'noopener noreferrer'}
-                          >
-                            {children}
-                          </a>
-                        );
-                      },
-                    }}
-                  >
-                    {previewContent}
-                  </ReactMarkdown>
-                </article>
+                  <LazyMarkdownPreviewPane
+                    previewContent={previewContent}
+                    rawContent={content}
+                    viewMode={viewMode}
+                    workspaceNodes={workspaceNodes}
+                    activeFileParentId={activeFile?.parentId}
+                    previewScrollRef={previewScrollRef}
+                    onChangeContent={onChangeContent}
+                    onOpenWikiLink={onOpenWikiLink}
+                  />
+                </Suspense>
               ) : (
                 <div className="h-full flex items-center justify-center text-[13.5px] text-[#8A8A8A] dark:text-[#767676]">
                   Live preview updates as you type.

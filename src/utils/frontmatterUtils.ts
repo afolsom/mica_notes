@@ -107,7 +107,10 @@ function extractLabelsFromYamlLines(yamlLines: string[]): string[] {
   return normalizeLabelsList(collected);
 }
 
-export function parseFrontmatter(markdown: string): ParsedFrontmatter {
+const FRONTMATTER_CACHE = new Map<string, ParsedFrontmatter>();
+const MAX_FRONTMATTER_CACHE = 300;
+
+function parseFrontmatterUncached(markdown: string): ParsedFrontmatter {
   if (!markdown) {
     return {
       hasFrontmatter: false,
@@ -149,6 +152,32 @@ export function parseFrontmatter(markdown: string): ParsedFrontmatter {
     body: markdown.slice(fullLen),
     frontmatterRange: { from: 0, to: closingLineEnd },
   };
+}
+
+export function parseFrontmatter(markdown: string): ParsedFrontmatter {
+  if (!markdown || !markdown.startsWith('---')) {
+    return {
+      hasFrontmatter: false,
+      labels: [],
+      body: markdown || '',
+      frontmatterRange: null,
+    };
+  }
+
+  const cached = FRONTMATTER_CACHE.get(markdown);
+  if (cached) {
+    return cached;
+  }
+
+  const parsed = parseFrontmatterUncached(markdown);
+  if (FRONTMATTER_CACHE.size >= MAX_FRONTMATTER_CACHE) {
+    const oldestKey = FRONTMATTER_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      FRONTMATTER_CACHE.delete(oldestKey);
+    }
+  }
+  FRONTMATTER_CACHE.set(markdown, parsed);
+  return parsed;
 }
 
 export function extractNoteLabels(markdown: string): string[] {

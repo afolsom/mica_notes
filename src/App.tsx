@@ -1,18 +1,37 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
-import { DeleteConfirmDialog, MoveNodeDialog } from './components/Dialogs';
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
-import { FlowchartView } from './components/FlowchartView';
 import { FormatToolbar } from './components/FormatToolbar';
-import { LinkEditorDialog, LinkInsertPayload } from './components/LinkEditorDialog';
+import type { LinkInsertPayload } from './components/LinkEditorDialog';
 import { MarkdownWorkspace } from './components/MarkdownWorkspace';
-import { MathEditorDialog, MathInsertPayload } from './components/MathEditorDialog';
-import { MindmapView } from './components/MindmapView';
+import type { MathInsertPayload } from './components/MathEditorDialog';
 import { NoteLabelsBar } from './components/NoteLabelsBar';
-import { NoteLinkDialog, NoteLinkInsertPayload } from './components/NoteLinkDialog';
+import type { NoteLinkInsertPayload } from './components/NoteLinkDialog';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { TitleTabBar } from './components/TitleTabBar';
 import { FlowchartDocument } from './types/flowchart';
+
+const FlowchartView = lazy(() =>
+  import('./components/FlowchartView').then((m) => ({ default: m.FlowchartView }))
+);
+const MindmapView = lazy(() =>
+  import('./components/MindmapView').then((m) => ({ default: m.MindmapView }))
+);
+const MathEditorDialog = lazy(() =>
+  import('./components/MathEditorDialog').then((m) => ({ default: m.MathEditorDialog }))
+);
+const LinkEditorDialog = lazy(() =>
+  import('./components/LinkEditorDialog').then((m) => ({ default: m.LinkEditorDialog }))
+);
+const NoteLinkDialog = lazy(() =>
+  import('./components/NoteLinkDialog').then((m) => ({ default: m.NoteLinkDialog }))
+);
+const MoveNodeDialog = lazy(() =>
+  import('./components/Dialogs').then((m) => ({ default: m.MoveNodeDialog }))
+);
+const DeleteConfirmDialog = lazy(() =>
+  import('./components/Dialogs').then((m) => ({ default: m.DeleteConfirmDialog }))
+);
 import {
   DesktopWorkspacePayload,
   EditorHandle,
@@ -111,20 +130,19 @@ function loadInitialPrefs() {
 
 export default function App() {
   const initialPrefs = useMemo(() => loadInitialPrefs(), []);
+  const initialNodes = useMemo(() => loadInitialNodes(), []);
 
-  const [nodes, setNodes] = useState<WorkspaceNode[]>(() => loadInitialNodes());
+  const [nodes, setNodes] = useState<WorkspaceNode[]>(initialNodes);
   const [storageSource, setStorageSource] = useState<StorageSource>('browser');
   const [diskRootHandle, setDiskRootHandle] = useState<FSADirectoryHandle | null>(null);
   const [localFolderName, setLocalFolderName] = useState<string | null>(null);
 
   const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
-    const loaded = loadInitialNodes();
-    const first = loaded.find((n) => n.type === 'file');
+    const first = initialNodes.find((n) => n.type === 'file');
     return first ? [first.id] : [];
   });
   const [activeFileId, setActiveFileId] = useState<string | null>(() => {
-    const loaded = loadInitialNodes();
-    return loaded.find((n) => n.type === 'file')?.id ?? null;
+    return initialNodes.find((n) => n.type === 'file')?.id ?? null;
   });
   const [dirtyFileIds, setDirtyFileIds] = useState<Set<string>>(() => new Set());
 
@@ -218,20 +236,90 @@ export default function App() {
     }
   }, [theme, viewMode, splitRatio, sidebarWidth, sortMode, syncScroll, outlineOpen, backlinksOpen]);
 
-  // Persist browser-backed workspace nodes
-  useEffect(() => {
-    if (storageSource !== 'browser') return;
-    try {
-      localStorage.setItem(STORAGE_KEY_NODES, JSON.stringify(nodes));
-    } catch {
-      // ignore
-    }
-  }, [nodes, storageSource]);
+  // Refs and debounced persistence for browser-backed workspace & flowcharts
+  const pendingPersistRef = useRef<{
+    nodes: WorkspaceNode[];
+    storageSource: StorageSource;
+    flowchartDocs: FlowchartDocument[];
+    activeFlowchartId: string;
+    nodesDirty: boolean;
+    flowchartsDirty: boolean;
+  }>({
+    nodes,
+    storageSource,
+    flowchartDocs,
+    activeFlowchartId,
+    nodesDirty: false,
+    flowchartsDirty: false,
+  });
 
-  // Persist flowcharts locally
+  pendingPersistRef.current.nodes = nodes;
+  pendingPersistRef.current.storageSource = storageSource;
+  pendingPersistRef.current.flowchartDocs = flowchartDocs;
+  pendingPersistRef.current.activeFlowchartId = activeFlowchartId;
+
+  const flushLocalPersistence = useCallback(() => {
+    const state = pendingPersistRef.current;
+    if (state.nodesDirty && state.storageSource === 'browser') {
+      try {
+        localStorage.setItem(STORAGE_KEY_NODES, JSON.stringify(state.nodes));
+        state.nodesDirty = false;
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    if (state.flowchartsDirty) {
+      saveFlowcharts(state.flowchartDocs, state.activeFlowchartId);
+      state.flowchartsDirty = false;
+    }
+  }, []);
+
+  // Debounce browser workspace serialization to keep typing silky smooth
+  const hasMountedNodesRef = useRef(false);
   useEffect(() => {
-    saveFlowcharts(flowchartDocs, activeFlowchartId);
-  }, [flowchartDocs, activeFlowchartId]);
+    if (!hasMountedNodesRef.current) {
+      hasMountedNodesRef.current = true;
+      return;
+    }
+    if (storageSource !== 'browser') return;
+    pendingPersistRef.current.nodesDirty = true;
+    const timer = window.setTimeout(() => {
+      flushLocalPersistence();
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [nodes, storageSource, flushLocalPersistence]);
+
+  // Debounce flowchart persistence to keep 60fps shape dragging responsive
+  const hasMountedFlowchartsRef = useRef(false);
+  useEffect(() => {
+    if (!hasMountedFlowchartsRef.current) {
+      hasMountedFlowchartsRef.current = true;
+      return;
+    }
+    pendingPersistRef.current.flowchartsDirty = true;
+    const timer = window.setTimeout(() => {
+      flushLocalPersistence();
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [flowchartDocs, activeFlowchartId, flushLocalPersistence]);
+
+  // Flush any pending debounced saves when closing or backgrounding the app
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushLocalPersistence();
+      }
+    };
+    window.addEventListener('pagehide', flushLocalPersistence);
+    window.addEventListener('beforeunload', flushLocalPersistence);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      flushLocalPersistence();
+      window.removeEventListener('pagehide', flushLocalPersistence);
+      window.removeEventListener('beforeunload', flushLocalPersistence);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [flushLocalPersistence]);
 
   // Resizable sidebar drag
   useEffect(() => {
@@ -1959,29 +2047,45 @@ export default function App() {
         {/* Active Document, Flowchart, or Mindmap Column */}
         <main className="flex flex-col flex-1 min-w-0 min-h-0">
           {flowchartOpen ? (
-            <FlowchartView
-              documents={flowchartDocs}
-              activeDocId={activeFlowchartId}
-              workspaceNodes={nodes}
-              onUpdateDocument={handleUpdateFlowchartDoc}
-              onSelectDocument={setActiveFlowchartId}
-              onCreateDocument={handleCreateFlowchartDoc}
-              onRenameDocument={handleRenameFlowchartDoc}
-              onDeleteDocument={handleDeleteFlowchartDoc}
-              onOpenNote={openFile}
-              onCreateNoteFromShape={handleCreateNoteFromFlowchartShape}
-              onCloseFlowchart={() => setFlowchartOpen(false)}
-            />
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center bg-white dark:bg-[#272727] text-[13px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+                  Loading flowchart canvas...
+                </div>
+              }
+            >
+              <FlowchartView
+                documents={flowchartDocs}
+                activeDocId={activeFlowchartId}
+                workspaceNodes={nodes}
+                onUpdateDocument={handleUpdateFlowchartDoc}
+                onSelectDocument={setActiveFlowchartId}
+                onCreateDocument={handleCreateFlowchartDoc}
+                onRenameDocument={handleRenameFlowchartDoc}
+                onDeleteDocument={handleDeleteFlowchartDoc}
+                onOpenNote={openFile}
+                onCreateNoteFromShape={handleCreateNoteFromFlowchartShape}
+                onCloseFlowchart={() => setFlowchartOpen(false)}
+              />
+            </Suspense>
           ) : mindmapOpen ? (
-            <MindmapView
-              workspaceNodes={nodes}
-              activeFileId={activeFileId}
-              selectedLabels={mindmapSelectedLabels}
-              onChangeSelectedLabels={setMindmapSelectedLabels}
-              onOpenNote={openFile}
-              onCreateAndOpenTarget={(target) => handleOpenWikiLink(target)}
-              onCloseMindmap={() => setMindmapOpen(false)}
-            />
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center bg-white dark:bg-[#272727] text-[13px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+                  Loading mindmap graph...
+                </div>
+              }
+            >
+              <MindmapView
+                workspaceNodes={nodes}
+                activeFileId={activeFileId}
+                selectedLabels={mindmapSelectedLabels}
+                onChangeSelectedLabels={setMindmapSelectedLabels}
+                onOpenNote={openFile}
+                onCreateAndOpenTarget={(target) => handleOpenWikiLink(target)}
+                onCloseMindmap={() => setMindmapOpen(false)}
+              />
+            </Suspense>
           ) : (
             <>
               <FormatToolbar
@@ -2088,59 +2192,61 @@ export default function App() {
       </footer>
 
       {/* Modal Dialogs */}
-      {moveTargetNode && (
-        <MoveNodeDialog
-          node={moveTargetNode}
-          allNodes={nodes}
-          rootLabel={localFolderName || 'Local Workspace'}
-          onConfirm={(targetFolderId) => {
-            const id = moveTargetNode.id;
-            setMoveTargetNode(null);
-            handleMoveNode(id, targetFolderId);
-          }}
-          onCancel={() => setMoveTargetNode(null)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {moveTargetNode && (
+          <MoveNodeDialog
+            node={moveTargetNode}
+            allNodes={nodes}
+            rootLabel={localFolderName || 'Local Workspace'}
+            onConfirm={(targetFolderId) => {
+              const id = moveTargetNode.id;
+              setMoveTargetNode(null);
+              handleMoveNode(id, targetFolderId);
+            }}
+            onCancel={() => setMoveTargetNode(null)}
+          />
+        )}
 
-      {deleteTargetNode && (
-        <DeleteConfirmDialog
-          node={deleteTargetNode}
-          descendantCount={deleteDescendantCount}
-          isDiskBacked={storageSource === 'disk' || storageSource === 'electron'}
-          onConfirm={handleConfirmDelete}
-          onCancel={() => setDeleteTargetNode(null)}
-        />
-      )}
+        {deleteTargetNode && (
+          <DeleteConfirmDialog
+            node={deleteTargetNode}
+            descendantCount={deleteDescendantCount}
+            isDiskBacked={storageSource === 'disk' || storageSource === 'electron'}
+            onConfirm={handleConfirmDelete}
+            onCancel={() => setDeleteTargetNode(null)}
+          />
+        )}
 
-      {mathModalState?.open && (
-        <MathEditorDialog
-          initialLatex={mathModalState.initialLatex}
-          initialDisplayMode={mathModalState.initialDisplayMode}
-          onInsert={handleInsertMath}
-          onCancel={() => setMathModalState(null)}
-        />
-      )}
+        {mathModalState?.open && (
+          <MathEditorDialog
+            initialLatex={mathModalState.initialLatex}
+            initialDisplayMode={mathModalState.initialDisplayMode}
+            onInsert={handleInsertMath}
+            onCancel={() => setMathModalState(null)}
+          />
+        )}
 
-      {linkModalState?.open && (
-        <LinkEditorDialog
-          initialTitle={linkModalState.initialTitle}
-          initialUrl={linkModalState.initialUrl}
-          isEditingExisting={linkModalState.isEditingExisting}
-          onInsert={handleInsertLink}
-          onCancel={() => setLinkModalState(null)}
-        />
-      )}
+        {linkModalState?.open && (
+          <LinkEditorDialog
+            initialTitle={linkModalState.initialTitle}
+            initialUrl={linkModalState.initialUrl}
+            isEditingExisting={linkModalState.isEditingExisting}
+            onInsert={handleInsertLink}
+            onCancel={() => setLinkModalState(null)}
+          />
+        )}
 
-      {noteLinkModalState?.open && (
-        <NoteLinkDialog
-          workspaceNodes={nodes}
-          activeFileId={activeFile?.id ?? null}
-          initialTarget={noteLinkModalState.initialTarget}
-          initialAlias={noteLinkModalState.initialAlias}
-          onInsert={handleInsertNoteLink}
-          onCancel={() => setNoteLinkModalState(null)}
-        />
-      )}
+        {noteLinkModalState?.open && (
+          <NoteLinkDialog
+            workspaceNodes={nodes}
+            activeFileId={activeFile?.id ?? null}
+            initialTarget={noteLinkModalState.initialTarget}
+            initialAlias={noteLinkModalState.initialAlias}
+            onInsert={handleInsertNoteLink}
+            onCancel={() => setNoteLinkModalState(null)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

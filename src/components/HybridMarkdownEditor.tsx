@@ -17,7 +17,12 @@ import {
 } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { GFM } from '@lezer/markdown';
-import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
+import {
+  ensureSyntaxTree,
+  HighlightStyle,
+  syntaxHighlighting,
+  syntaxTree,
+} from '@codemirror/language';
 import { SUPPORTED_CODE_LANGUAGES } from '../utils/cmCodeLanguages';
 import { tags } from '@lezer/highlight';
 import { defaultKeymap } from '@codemirror/commands';
@@ -279,6 +284,8 @@ interface TableController {
   blockTo: number;
   rawMarkdown: string;
   table: ParsedMarkdownTable;
+  renderedCols: number;
+  renderedRows: number;
   activeCell: { row: number; col: number } | null;
   pendingFocus: { row: number; col: number } | null;
   view: EditorView;
@@ -538,6 +545,8 @@ class TableWidget extends WidgetType {
       blockTo: this.blockTo,
       rawMarkdown: this.rawMarkdown,
       table: initialParsed,
+      renderedCols: 0,
+      renderedRows: 0,
       activeCell: null,
       pendingFocus: null,
       view,
@@ -597,6 +606,8 @@ class TableWidget extends WidgetType {
         controller.tableEl.textContent = '';
         controller.cellMap.clear();
         const { headers, alignments, rows } = controller.table;
+        controller.renderedCols = headers.length;
+        controller.renderedRows = rows.length;
 
         const createCellEditor = (
           rowIdx: number,
@@ -815,8 +826,6 @@ class TableWidget extends WidgetType {
     const nextParsed = parseMarkdownTable(this.rawMarkdown);
     if (!nextParsed) return false;
 
-    const prevCols = ctrl.table.headers.length;
-    const prevRows = ctrl.table.rows.length;
     const nextCols = nextParsed.headers.length;
     const nextRows = nextParsed.rows.length;
 
@@ -826,7 +835,14 @@ class TableWidget extends WidgetType {
     ctrl.view = view;
     ctrl.table = nextParsed;
 
-    const structureChanged = prevCols !== nextCols || prevRows !== nextRows;
+    if (
+      ctrl.activeCell &&
+      (ctrl.activeCell.col >= nextCols || ctrl.activeCell.row >= nextRows)
+    ) {
+      ctrl.activeCell = null;
+    }
+
+    const structureChanged = ctrl.renderedCols !== nextCols || ctrl.renderedRows !== nextRows;
     if (structureChanged) {
       ctrl.renderGrid();
     } else {
@@ -1334,7 +1350,7 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
 
   // First collect code regions so `$` inside code blocks/inline code is never treated as math
   const codeRanges: Array<{ from: number; to: number }> = [];
-  const tree = syntaxTree(state);
+  const tree = ensureSyntaxTree(state, doc.length, 50) ?? syntaxTree(state);
   tree.iterate({
     enter: (node) => {
       if (fmRange && node.from < fmRange.to) return false;

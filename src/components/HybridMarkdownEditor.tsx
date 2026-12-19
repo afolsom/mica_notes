@@ -50,11 +50,22 @@ import {
   updateTableCell,
 } from '../utils/tableUtils';
 import { sanitizeSafeHref } from '../utils/urlUtils';
+import { DateFormatStyle, findDatesInMarkdown, formatIsoDate } from '../utils/dateUtils';
+import { AnchorRectLike, DatePickerPopover } from './DatePickerPopover';
+
+interface InlineDateEditState {
+  from: number;
+  to: number;
+  isoDate: string;
+  format: DateFormatStyle;
+  anchorRect: AnchorRectLike;
+}
 
 interface WikiContextState {
   nodes: WorkspaceNode[];
   activeParentId: string | null;
   onOpenWikiLink?: (target: string, heading?: string) => void;
+  onOpenDatePicker?: (payload: InlineDateEditState) => void;
 }
 
 const setWikiContextEffect = StateEffect.define<WikiContextState>();
@@ -1164,6 +1175,93 @@ class WikiLinkWidget extends WidgetType {
   }
 }
 
+// Interactive clickable inline date widget for Live Hybrid mode
+class DateWidget extends WidgetType {
+  constructor(
+    readonly raw: string,
+    readonly isoDate: string,
+    readonly format: DateFormatStyle,
+    readonly from: number,
+    readonly to: number
+  ) {
+    super();
+  }
+
+  eq(other: DateWidget) {
+    return (
+      other.raw === this.raw &&
+      other.isoDate === this.isoDate &&
+      other.format === this.format &&
+      other.from === this.from &&
+      other.to === this.to
+    );
+  }
+
+  toDOM(view: EditorView) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cm-live-date';
+    btn.contentEditable = 'false';
+    btn.title = 'Click to choose a different date · Alt+Click to edit text';
+    btn.setAttribute('aria-label', `Date ${this.raw}, click to change`);
+
+    const icon = createSvgIcon(
+      [
+        'M8 2v4',
+        'M16 2v4',
+        'M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
+        'M3 10h18',
+      ],
+      12
+    );
+    icon.classList.add('cm-live-date-icon');
+    btn.appendChild(icon);
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = this.raw;
+    btn.appendChild(textSpan);
+
+    btn.addEventListener('mousedown', (e) => {
+      if (e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const innerPos = Math.min(this.to, this.from + 1);
+        view.dispatch({ selection: EditorSelection.cursor(innerPos) });
+        view.focus();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.altKey) return;
+      const rect = btn.getBoundingClientRect();
+      const ctx = view.state.field(wikiContextField, false);
+      ctx?.onOpenDatePicker?.({
+        from: this.from,
+        to: this.to,
+        isoDate: this.isoDate,
+        format: this.format,
+        anchorRect: {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        },
+      });
+    });
+
+    return btn;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
 function selectionTouchesRange(state: EditorState, from: number, to: number): boolean {
   for (const range of state.selection.ranges) {
     if (range.from <= to && range.to >= from) {
@@ -1840,6 +1938,27 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
     }
   }
 
+  // 15. Interactive clickable dates (YYYY-MM-DD, MMM D, YYYY, MMMM D, YYYY)
+  const extraSkip = [...mathSpans, ...coveredReplaces];
+  const dates = findDatesInMarkdown(docText, extraSkip);
+  for (const d of dates) {
+    if (fmRange && d.from < fmRange.to) continue;
+    if (isCovered(d.from, d.to)) continue;
+
+    const focused = selectionInsideRange(state, d.from, d.to);
+    if (!focused) {
+      addReplace(
+        d.from,
+        d.to,
+        Decoration.replace({
+          widget: new DateWidget(d.raw, d.isoDate, d.format, d.from, d.to),
+        })
+      );
+    } else {
+      ranges.push(Decoration.mark({ class: 'cm-live-date-source' }).range(d.from, d.to));
+    }
+  }
+
   return Decoration.set(ranges, true);
 }
 
@@ -1995,6 +2114,13 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
     const [wikiSuggest, setWikiSuggest] = useState<WikiSuggestState | null>(null);
+    const [inlineDateEdit, setInlineDateEdit] = useState<InlineDateEditState | null>(null);
+
+    const openDatePickerRef = useRef<(payload: InlineDateEditState) => void>(() => {});
+    openDatePickerRef.current = (payload) => {
+      setWikiSuggest(null);
+      setInlineDateEdit(payload);
+    };
 
     const callbacksRef = useRef({
       onChange,
@@ -2166,6 +2292,7 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
     useEffect(() => {
       if (!hostRef.current) return;
       setWikiSuggest(null);
+      setInlineDateEdit(null);
 
       const customShortcuts = Prec.highest(
         keymap.of([
@@ -2301,6 +2428,7 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
               activeParentId,
               onOpenWikiLink: (target, heading) =>
                 callbacksRef.current.onOpenWikiLink?.(target, heading),
+              onOpenDatePicker: (payload) => openDatePickerRef.current(payload),
             };
           }),
           markdown({ extensions: GFM, codeLanguages: SUPPORTED_CODE_LANGUAGES }),
@@ -2399,6 +2527,7 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
           activeParentId,
           onOpenWikiLink: (target, heading) =>
             callbacksRef.current.onOpenWikiLink?.(target, heading),
+          onOpenDatePicker: (payload) => openDatePickerRef.current(payload),
         }),
       });
     }, [wikiMetadataKey, activeParentId]);
@@ -2486,6 +2615,41 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
               })}
             </div>
           </div>
+        )}
+
+        {/* Inline Date Picker Popover when clicking an existing date in Live mode */}
+        {inlineDateEdit && (
+          <DatePickerPopover
+            mode="edit"
+            initialIsoDate={inlineDateEdit.isoDate}
+            initialFormat={inlineDateEdit.format}
+            anchorRect={inlineDateEdit.anchorRect}
+            onSelectDate={(nextIso, nextFormat) => {
+              const view = viewRef.current;
+              const target = inlineDateEdit;
+              setInlineDateEdit(null);
+              if (!view) return;
+              const docLen = view.state.doc.length;
+              const safeFrom = Math.max(0, Math.min(target.from, docLen));
+              const safeTo = Math.max(safeFrom, Math.min(target.to, docLen));
+              const replacement = formatIsoDate(nextIso, nextFormat);
+              view.dispatch({
+                changes: { from: safeFrom, to: safeTo, insert: replacement },
+                selection: EditorSelection.cursor(safeFrom + replacement.length),
+              });
+              view.focus();
+            }}
+            onEditAsText={() => {
+              const view = viewRef.current;
+              const target = inlineDateEdit;
+              setInlineDateEdit(null);
+              if (!view) return;
+              const innerPos = Math.min(view.state.doc.length, target.from + 1);
+              view.dispatch({ selection: EditorSelection.cursor(innerPos) });
+              view.focus();
+            }}
+            onClose={() => setInlineDateEdit(null)}
+          />
         )}
       </div>
     );

@@ -10,6 +10,7 @@ import type { NoteLinkInsertPayload } from './components/NoteLinkDialog';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { TitleTabBar } from './components/TitleTabBar';
 import { FlowchartDocument } from './types/flowchart';
+import { AnchorRectLike, DatePickerPopover } from './components/DatePickerPopover';
 
 const FlowchartView = lazy(() =>
   import('./components/FlowchartView').then((m) => ({ default: m.FlowchartView }))
@@ -95,6 +96,13 @@ import {
   saveFlowcharts,
 } from './utils/flowchartUtils';
 import { looksLikeUrl } from './utils/urlUtils';
+import {
+  DateFormatStyle,
+  findDatesInMarkdown,
+  formatIsoDate,
+  getTodayIsoDate,
+  loadPreferredDateFormat,
+} from './utils/dateUtils';
 
 const STORAGE_KEY_NODES = 'mica_notes_workspace_v1';
 const STORAGE_KEY_PREFS = 'mica_notes_prefs_v2';
@@ -320,6 +328,15 @@ export default function App() {
     selStart: number;
     selEnd: number;
   } | null>(null);
+  const [datePopoverState, setDatePopoverState] = useState<{
+    fileId: string;
+    mode: 'insert' | 'edit';
+    initialIsoDate: string;
+    initialFormat: DateFormatStyle;
+    selStart: number;
+    selEnd: number;
+    anchorRect: AnchorRectLike;
+  } | null>(null);
   const [activeLabelFilter, setActiveLabelFilter] = useState<string | null>(null);
   const [mindmapOpen, setMindmapOpen] = useState<boolean>(false);
   const [mindmapSelectedLabels, setMindmapSelectedLabels] = useState<string[]>([]);
@@ -528,6 +545,10 @@ export default function App() {
     const t = window.setTimeout(() => setNotice(null), 3800);
     return () => window.clearTimeout(t);
   }, [notice]);
+
+  useEffect(() => {
+    setDatePopoverState(null);
+  }, [activeFileId, viewMode]);
 
   const nodesMap = useMemo(() => {
     const m = new Map<string, WorkspaceNode>();
@@ -1434,6 +1455,70 @@ export default function App() {
       });
     },
     [activeFile, mathModalState, updateActiveContent, getActiveEditor]
+  );
+
+  const handleOpenDatePicker = useCallback(
+    (anchorRect: DOMRect) => {
+      if (datePopoverState) {
+        setDatePopoverState(null);
+        return;
+      }
+      if (!activeFile) return;
+      const content = activeFile.content ?? '';
+      const sel = getActiveEditor()?.getSelection() ?? {
+        start: content.length,
+        end: content.length,
+      };
+
+      const existing = findDatesInMarkdown(content).find(
+        (d) => sel.start >= d.from && sel.end <= d.to
+      );
+
+      setDatePopoverState({
+        fileId: activeFile.id,
+        mode: existing ? 'edit' : 'insert',
+        initialIsoDate: existing ? existing.isoDate : getTodayIsoDate(),
+        initialFormat: existing ? existing.format : loadPreferredDateFormat(),
+        selStart: existing ? existing.from : sel.start,
+        selEnd: existing ? existing.to : sel.end,
+        anchorRect: {
+          left: anchorRect.left,
+          right: anchorRect.right,
+          top: anchorRect.top,
+          bottom: anchorRect.bottom,
+        },
+      });
+    },
+    [datePopoverState, activeFile, getActiveEditor]
+  );
+
+  const handleInsertDate = useCallback(
+    (isoDate: string, format: DateFormatStyle) => {
+      if (!datePopoverState) return;
+      const targetNode = nodesMap.get(datePopoverState.fileId);
+      setDatePopoverState(null);
+      if (!targetNode || targetNode.type !== 'file') return;
+
+      const content = targetNode.content ?? '';
+      const safeStart = Math.max(0, Math.min(datePopoverState.selStart, content.length));
+      const safeEnd = Math.max(safeStart, Math.min(datePopoverState.selEnd, content.length));
+      const before = content.slice(0, safeStart);
+      const after = content.slice(safeEnd);
+
+      const insertion = formatIsoDate(isoDate, format);
+      const nextContent = before + insertion + after;
+      const nextCursor = before.length + insertion.length;
+
+      updateFileContent(targetNode.id, nextContent, true);
+
+      if (activeFile?.id === targetNode.id) {
+        window.requestAnimationFrame(() => {
+          getActiveEditor()?.setSelection(nextCursor, nextCursor);
+          setCursorPos(nextCursor);
+        });
+      }
+    },
+    [datePopoverState, nodesMap, updateFileContent, activeFile?.id, getActiveEditor]
   );
 
   // Generate unique name in target folder
@@ -2772,6 +2857,8 @@ export default function App() {
                 onOpenMathEditor={handleOpenMathEditor}
                 onOpenLinkEditor={handleOpenLinkEditor}
                 onOpenNoteLinkDialog={handleOpenNoteLinkDialog}
+                datePickerOpen={Boolean(datePopoverState)}
+                onOpenDatePicker={handleOpenDatePicker}
               />
 
               {activeFile && (
@@ -2922,6 +3009,17 @@ export default function App() {
           />
         )}
       </Suspense>
+
+      {datePopoverState && (
+        <DatePickerPopover
+          mode={datePopoverState.mode}
+          initialIsoDate={datePopoverState.initialIsoDate}
+          initialFormat={datePopoverState.initialFormat}
+          anchorRect={datePopoverState.anchorRect}
+          onSelectDate={handleInsertDate}
+          onClose={() => setDatePopoverState(null)}
+        />
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Bold,
+  CalendarDays,
   Check,
   CheckSquare,
   ChevronDown,
@@ -72,6 +73,8 @@ interface FormatToolbarProps {
   onOpenMathEditor: () => void;
   onOpenLinkEditor: () => void;
   onOpenNoteLinkDialog: () => void;
+  datePickerOpen: boolean;
+  onOpenDatePicker: (anchorRect: DOMRect) => void;
 }
 
 interface ToolbarButtonProps {
@@ -146,6 +149,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onOpenMathEditor,
   onOpenLinkEditor,
   onOpenNoteLinkDialog,
+  datePickerOpen,
+  onOpenDatePicker,
 }) => {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -154,6 +159,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const codeMenuRef = useRef<HTMLDivElement>(null);
   const codeBtnRef = useRef<HTMLButtonElement>(null);
+  const dateBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!showCodeLangMenu) return;
@@ -561,6 +567,29 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           >
             <Sigma className="w-4 h-4" />
           </ToolbarButton>
+          <button
+            ref={dateBtnRef}
+            type="button"
+            data-date-picker-trigger="true"
+            disabled={disabledFormatting}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (!dateBtnRef.current) return;
+              onOpenDatePicker(dateBtnRef.current.getBoundingClientRect());
+            }}
+            title="Insert Date Picker"
+            aria-label="Insert Date Picker"
+            aria-expanded={datePickerOpen}
+            className={`flex items-center justify-center w-8 h-8 rounded-md transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[#0067C0] dark:focus-visible:outline-[#60CDFF] ${
+              disabledFormatting
+                ? 'opacity-35 cursor-not-allowed text-[#5C5C5C] dark:text-[#9A9A9A]'
+                : datePickerOpen
+                ? 'bg-[#0067C0]/12 dark:bg-[#60CDFF]/18 text-[#0067C0] dark:text-[#60CDFF]'
+                : 'text-[#333333] dark:text-[#DCDCDC] hover:bg-black/[0.055] dark:hover:bg-white/[0.08] cursor-pointer'
+            }`}
+          >
+            <CalendarDays className="w-4 h-4" />
+          </button>
           <ToolbarButton
             label="Horizontal Divider"
             disabled={disabledFormatting}

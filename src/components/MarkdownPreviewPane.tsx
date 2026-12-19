@@ -4,12 +4,14 @@ import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import { Check, Copy } from 'lucide-react';
+import { Calendar, Check, Copy } from 'lucide-react';
 import { ViewMode, WorkspaceNode } from '../types/notes';
 import { parseWikiLinkHref, resolveWikiLinkTarget } from '../utils/backlinksUtils';
 import { getLanguageLabel } from '../utils/codeLanguages';
+import { DateFormatStyle, parseDateHref, replaceDateAtIndex } from '../utils/dateUtils';
 import { slugifyHeading, toggleTaskCheckboxAtIndex } from '../utils/markdownUtils';
 import { sanitizeSafeHref } from '../utils/urlUtils';
+import { AnchorRectLike, DatePickerPopover } from './DatePickerPopover';
 
 interface MarkdownPreviewPaneProps {
   previewContent: string;
@@ -85,9 +87,17 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
   onChangeContent,
   onOpenWikiLink,
 }) => {
+  const [editingDate, setEditingDate] = useState<{
+    isoDate: string;
+    format: DateFormatStyle;
+    index: number;
+    anchorRect: AnchorRectLike;
+  } | null>(null);
+
   let renderedCheckboxIdx = 0;
 
   return (
+    <>
     <article className={`md-preview ${viewMode === 'preview' ? 'mx-auto py-2' : ''}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
@@ -144,6 +154,34 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
             const safeHref = sanitizeSafeHref(href);
             if (!safeHref) {
               return <span className="text-[#767676] dark:text-[#8A8A8A]">{children}</span>;
+            }
+            const dateMeta = parseDateHref(safeHref);
+            if (dateMeta) {
+              return (
+                <a
+                  href={safeHref}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setEditingDate({
+                      isoDate: dateMeta.isoDate,
+                      format: dateMeta.format,
+                      index: dateMeta.index,
+                      anchorRect: {
+                        left: rect.left,
+                        right: rect.right,
+                        top: rect.top,
+                        bottom: rect.bottom,
+                      },
+                    });
+                  }}
+                  title="Click to choose a different date"
+                  className="md-date"
+                >
+                  <Calendar className="w-3 h-3 md-date-icon" />
+                  <span>{children}</span>
+                </a>
+              );
             }
             const wikiTarget = parseWikiLinkHref(safeHref);
             if (wikiTarget) {
@@ -203,6 +241,24 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
         {previewContent}
       </ReactMarkdown>
     </article>
+
+    {editingDate && (
+      <DatePickerPopover
+        mode="edit"
+        initialIsoDate={editingDate.isoDate}
+        initialFormat={editingDate.format}
+        anchorRect={editingDate.anchorRect}
+        onSelectDate={(nextIso, nextFormat) => {
+          const updated = replaceDateAtIndex(rawContent, editingDate.index, nextIso, nextFormat);
+          setEditingDate(null);
+          if (updated !== null) {
+            onChangeContent(updated);
+          }
+        }}
+        onClose={() => setEditingDate(null)}
+      />
+    )}
+    </>
   );
 };
 

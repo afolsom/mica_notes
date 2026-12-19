@@ -18,6 +18,7 @@ import {
 } from '../utils/backlinksUtils';
 import { extractHeadings, FormatAction, slugifyHeading } from '../utils/markdownUtils';
 import { stripYamlFrontmatter } from '../utils/frontmatterUtils';
+import { preprocessDatesForPreview } from '../utils/dateUtils';
 import { HybridMarkdownEditor } from './HybridMarkdownEditor';
 
 const LazyMarkdownPreviewPane = lazy(() => import('./MarkdownPreviewPane'));
@@ -326,7 +327,7 @@ export const MarkdownWorkspace: React.FC<MarkdownWorkspaceProps> = ({
 
   const content = activeFile?.content ?? '';
   const previewContent = useMemo(
-    () => preprocessWikiLinksForPreview(stripYamlFrontmatter(content)),
+    () => preprocessDatesForPreview(preprocessWikiLinksForPreview(stripYamlFrontmatter(content))),
     [content]
   );
 

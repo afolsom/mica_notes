@@ -537,6 +537,62 @@
   color: var(--text-secondary);
 }
 
+/* Inline Interactive Date Picker Tokens (Live Hybrid + Preview) */
+.cm-hybrid-host .cm-live-date,
+.md-preview a.md-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-family: inherit;
+  font-size: 0.94em;
+  line-height: 1.35;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  text-decoration: none;
+  padding: 0.04rem 0.36rem;
+  border-radius: 5px;
+  border: 1px solid rgba(0, 103, 192, 0.18);
+  background-color: rgba(0, 103, 192, 0.06);
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.dark .cm-hybrid-host .cm-live-date,
+.dark .md-preview a.md-date {
+  border-color: rgba(96, 205, 255, 0.22);
+  background-color: rgba(96, 205, 255, 0.08);
+}
+
+.cm-hybrid-host .cm-live-date:hover,
+.md-preview a.md-date:hover {
+  color: var(--accent);
+  border-color: rgba(0, 103, 192, 0.45);
+  background-color: rgba(0, 103, 192, 0.12);
+  opacity: 1;
+}
+
+.dark .cm-hybrid-host .cm-live-date:hover,
+.dark .md-preview a.md-date:hover {
+  color: var(--accent);
+  border-color: rgba(96, 205, 255, 0.5);
+  background-color: rgba(96, 205, 255, 0.16);
+}
+
+.cm-hybrid-host .cm-live-date-icon,
+.md-preview a.md-date .md-date-icon {
+  color: var(--accent);
+  opacity: 0.9;
+  flex-shrink: 0;
+}
+
+.cm-hybrid-host .cm-live-date-source {
+  color: var(--accent);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
 /* Lists & interactive checkboxes */
 .cm-hybrid-host .cm-live-bullet {
   display: inline-block;

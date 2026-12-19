@@ -89,7 +89,7 @@ export const DatePickerPopover: React.FC<DatePickerPopoverProps> = ({
   }, [onClose]);
 
   const positionStyle = useMemo(() => {
-    const width = 288;
+    const width = 324;
     const estHeight = 356;
     const margin = 12;
     const left = Math.max(
@@ -128,7 +128,9 @@ export const DatePickerPopover: React.FC<DatePickerPopoverProps> = ({
   };
 
   const commitSelection = (iso: string, nextFormat: DateFormatStyle = format) => {
-    savePreferredDateFormat(nextFormat);
+    if (mode === 'insert') {
+      savePreferredDateFormat(nextFormat);
+    }
     onSelectDate(iso, nextFormat);
   };
 
@@ -310,10 +312,12 @@ export const DatePickerPopover: React.FC<DatePickerPopoverProps> = ({
             aria-label="Date display format"
             className="flex items-center p-0.5 rounded-md bg-[#ECECEF] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.06] min-w-0"
           >
-            {(['iso', 'short', 'long'] as const).map((fmt) => {
+            {(['at-iso', 'iso', 'short', 'long'] as const).map((fmt) => {
               const active = format === fmt;
               const label =
-                fmt === 'iso'
+                fmt === 'at-iso'
+                  ? '@YYYY-MM-DD'
+                  : fmt === 'iso'
                   ? 'YYYY-MM-DD'
                   : fmt === 'short'
                   ? 'Dec 19'
@@ -327,7 +331,7 @@ export const DatePickerPopover: React.FC<DatePickerPopoverProps> = ({
                     savePreferredDateFormat(fmt);
                   }}
                   title={formatIsoDate(selectedIso, fmt)}
-                  className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`h-5 px-1.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-white dark:bg-[#343438] text-[#0067C0] dark:text-[#60CDFF] shadow-xs'
                       : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:text-[#1A1A1A] dark:hover:text-[#F3F3F3]'

@@ -1,6 +1,7 @@
 import { computeNonProseRanges, findWikiLinks } from './backlinksUtils';
+import { parseFrontmatter } from './frontmatterUtils';
 
-export type DateFormatStyle = 'iso' | 'short' | 'long';
+export type DateFormatStyle = 'at-iso' | 'iso' | 'short' | 'long';
 
 export interface DateMatch {
   from: number;
@@ -18,7 +19,7 @@ export interface CalendarDayCell {
 }
 
 export const DATE_HREF_PREFIX = '#micadate:';
-const DATE_FORMAT_STORAGE_KEY = 'mica-notes-date-format';
+const DATE_FORMAT_STORAGE_KEY = 'mica-notes-date-format-v2';
 
 const SHORT_MONTHS = [
   'Jan',
@@ -123,6 +124,9 @@ export function formatIsoDate(isoDate: string, format: DateFormatStyle): string 
   const parsed = parseIsoDate(isoDate);
   if (!parsed) return isoDate;
   const { year, month, day } = parsed;
+  if (format === 'at-iso') {
+    return `@${toIsoDate(year, month, day)}`;
+  }
   if (format === 'iso') {
     return toIsoDate(year, month, day);
   }
@@ -166,13 +170,13 @@ export function buildCalendarMonthGrid(year: number, month1To12: number): Calend
 export function loadPreferredDateFormat(): DateFormatStyle {
   try {
     const raw = localStorage.getItem(DATE_FORMAT_STORAGE_KEY);
-    if (raw === 'iso' || raw === 'short' || raw === 'long') {
+    if (raw === 'at-iso' || raw === 'iso' || raw === 'short' || raw === 'long') {
       return raw;
     }
   } catch {
     // Ignore storage errors
   }
-  return 'short';
+  return 'at-iso';
 }
 
 export function savePreferredDateFormat(format: DateFormatStyle): void {
@@ -212,33 +216,68 @@ function collectLinkAndUrlRanges(markdown: string): TextRange[] {
   return ranges;
 }
 
+const AT_ISO_DATE_REGEX =
+  /(^|[^A-Za-z0-9_@/-])@(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![A-Za-z0-9_/-])/g;
+
 const ISO_DATE_REGEX =
   /(^|[^A-Za-z0-9_/-])(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![A-Za-z0-9_/-])/g;
 
 const MONTH_DATE_REGEX =
   /(^|[^A-Za-z0-9_])(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(\d{1,2}),\s*(\d{4})(?![A-Za-z0-9_])/g;
 
+export interface FindDatesOptions {
+  includeFrontmatter?: boolean;
+}
+
 export function findDatesInMarkdown(
   markdown: string,
-  extraSkipRanges: TextRange[] = []
+  extraSkipRanges: TextRange[] = [],
+  options?: FindDatesOptions
 ): DateMatch[] {
   if (!markdown) return [];
 
-  const nonProse = computeNonProseRanges(markdown);
+  const fmRange = options?.includeFrontmatter
+    ? parseFrontmatter(markdown).frontmatterRange
+    : null;
+  const nonProse = computeNonProseRanges(markdown).filter(
+    (r) => !(fmRange && r.from === fmRange.from && r.to === fmRange.to)
+  );
   const wikiLinks = findWikiLinks(markdown).map((w) => ({ from: w.from, to: w.to }));
   const linkAndUrl = collectLinkAndUrlRanges(markdown);
   const skipRanges = [...nonProse, ...wikiLinks, ...linkAndUrl, ...extraSkipRanges];
 
   const matches: DateMatch[] = [];
 
-  ISO_DATE_REGEX.lastIndex = 0;
+  AT_ISO_DATE_REGEX.lastIndex = 0;
   let m: RegExpExecArray | null;
+  while ((m = AT_ISO_DATE_REGEX.exec(markdown)) !== null) {
+    const prefixLen = m[1].length;
+    const from = m.index + prefixLen;
+    const raw = `@${m[2]}-${m[3]}-${m[4]}`;
+    const to = from + raw.length;
+    if (overlapsAny(from, to, skipRanges)) continue;
+
+    const year = parseInt(m[2], 10);
+    const month = parseInt(m[3], 10);
+    const day = parseInt(m[4], 10);
+    if (!isValidCalendarDate(year, month, day)) continue;
+
+    matches.push({
+      from,
+      to,
+      raw,
+      isoDate: toIsoDate(year, month, day),
+      format: 'at-iso',
+    });
+  }
+
+  ISO_DATE_REGEX.lastIndex = 0;
   while ((m = ISO_DATE_REGEX.exec(markdown)) !== null) {
     const prefixLen = m[1].length;
     const from = m.index + prefixLen;
     const raw = `${m[2]}-${m[3]}-${m[4]}`;
     const to = from + raw.length;
-    if (overlapsAny(from, to, skipRanges)) continue;
+    if (overlapsAny(from, to, skipRanges) || overlapsAny(from, to, matches)) continue;
 
     const year = parseInt(m[2], 10);
     const month = parseInt(m[3], 10);
@@ -312,7 +351,7 @@ export function parseDateHref(
   if (parts.length !== 3) return null;
   const [isoDate, format, idxStr] = parts;
   if (!parseIsoDate(isoDate)) return null;
-  if (format !== 'iso' && format !== 'short' && format !== 'long') return null;
+  if (format !== 'at-iso' && format !== 'iso' && format !== 'short' && format !== 'long') return null;
   const index = parseInt(idxStr, 10);
   if (!Number.isFinite(index) || index < 0) return null;
   return { isoDate, format, index };

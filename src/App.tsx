@@ -1470,7 +1470,7 @@ export default function App() {
         end: content.length,
       };
 
-      const existing = findDatesInMarkdown(content).find(
+      const existing = findDatesInMarkdown(content, [], { includeFrontmatter: true }).find(
         (d) => sel.start >= d.from && sel.end <= d.to
       );
 

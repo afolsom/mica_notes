@@ -264,8 +264,11 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     e.dataTransfer.setData('text/plain', node.id);
     if (node.type === 'file') {
       e.dataTransfer.setData('application/x-mica-note-id', node.id);
+      if (!isFlowchartFile(node.name)) {
+        e.dataTransfer.setData('application/x-mica-markdown-note-id', node.id);
+      }
     }
-    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.effectAllowed = 'all';
   };
 
   const handleDragEnd = () => {
@@ -855,6 +858,11 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                     <button
                       key={node.id}
                       type="button"
+                      draggable={node.type === 'file'}
+                      onDragStart={
+                        node.type === 'file' ? (e) => handleDragStart(e, node) : undefined
+                      }
+                      onDragEnd={node.type === 'file' ? handleDragEnd : undefined}
                       onClick={() => {
                         if (node.type === 'file') {
                           onSelectFile(node.id);
@@ -906,6 +914,9 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                     return (
                       <div
                         key={`pin-${file.id}`}
+                        draggable
+                        onDragStart={(e) => handleDragStart(e, file)}
+                        onDragEnd={handleDragEnd}
                         onClick={() => onSelectFile(file.id)}
                         onContextMenu={(e) => openContextMenu(e, file)}
                         className={`group flex items-center gap-2 h-8 px-2.5 rounded-md text-[13px] cursor-pointer transition-colors ${

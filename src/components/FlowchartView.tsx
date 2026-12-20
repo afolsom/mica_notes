@@ -251,7 +251,19 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
     isPanning?: boolean;
   } | null>(null);
 
+  const [externalNoteDrag, setExternalNoteDrag] = useState<{
+    worldPt: Point2D;
+    targetNodeId: string | null;
+  } | null>(null);
+
   const notePickerRef = useRef<HTMLDivElement>(null);
+
+  // Clear external drag state if drag ends anywhere outside the canvas
+  useEffect(() => {
+    const clearDrag = () => setExternalNoteDrag(null);
+    window.addEventListener('dragend', clearDrag);
+    return () => window.removeEventListener('dragend', clearDrag);
+  }, []);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -1115,6 +1127,94 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
     }
   };
 
+  const findNodeAtWorldPoint = useCallback(
+    (worldPt: Point2D): FlowchartNode | null => {
+      if (!activeDoc) return null;
+      for (let i = activeDoc.nodes.length - 1; i >= 0; i--) {
+        const candidate = activeDoc.nodes[i];
+        if (isPointInsideShape(worldPt, candidate, 0)) {
+          return candidate;
+        }
+      }
+      return null;
+    },
+    [activeDoc]
+  );
+
+  const isMarkdownNoteDrag = (e: React.DragEvent): boolean =>
+    e.dataTransfer.types.includes('application/x-mica-markdown-note-id');
+
+  const handleCanvasDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!isMarkdownNoteDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const worldPt = screenToWorld(e.clientX, e.clientY);
+      const hitNode = findNodeAtWorldPoint(worldPt);
+      e.dataTransfer.dropEffect = hitNode ? 'link' : 'copy';
+
+      setExternalNoteDrag({
+        worldPt,
+        targetNodeId: hitNode?.id ?? null,
+      });
+    },
+    [screenToWorld, findNodeAtWorldPoint]
+  );
+
+  const handleCanvasDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setExternalNoteDrag(null);
+    }
+  }, []);
+
+  const handleCanvasDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!isMarkdownNoteDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setExternalNoteDrag(null);
+
+      const draggedNoteId =
+        e.dataTransfer.getData('application/x-mica-markdown-note-id') ||
+        e.dataTransfer.getData('application/x-mica-note-id') ||
+        e.dataTransfer.getData('text/plain');
+      if (!draggedNoteId) return;
+
+      const noteFile = workspaceFilesMap.get(draggedNoteId);
+      if (!noteFile) return;
+
+      const worldPt = screenToWorld(e.clientX, e.clientY);
+      const hitNode = findNodeAtWorldPoint(worldPt);
+
+      if (hitNode) {
+        // Dropped onto an existing shape: link the dragged Markdown note to that shape
+        commitDocChange((doc) => ({
+          ...doc,
+          nodes: doc.nodes.map((n) =>
+            n.id === hitNode.id
+              ? {
+                  ...n,
+                  linkedNoteId: noteFile.id,
+                  label: n.label.trim() ? n.label : getNoteStem(noteFile.name),
+                }
+              : n
+          ),
+        }));
+        setSelectedNodeId(hitNode.id);
+        setSelectedEdgeId(null);
+      } else {
+        // Dropped on empty canvas: create a new box linked to that note at the drop point
+        addShapeAt('rectangle', worldPt, {
+          label: getNoteStem(noteFile.name),
+          linkedNoteId: noteFile.id,
+          color: 'blue',
+        });
+      }
+    },
+    [workspaceFilesMap, screenToWorld, findNodeAtWorldPoint, commitDocChange, addShapeAt]
+  );
+
   // Compute screen position of inline text editor overlay when active
   const editingNode = editingNodeId ? nodeMap.get(editingNodeId) ?? null : null;
   const editingEdgeObj = useMemo(() => {
@@ -1392,7 +1492,12 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
 
       {/* Main Infinite Canvas + Right Inspector */}
       <div className="flex flex-1 min-h-0 relative overflow-hidden">
-        <div className="flex-1 min-w-0 min-h-0 relative bg-[#FBFBFD] dark:bg-[#202022]">
+        <div
+          onDragOver={handleCanvasDragOver}
+          onDragLeave={handleCanvasDragLeave}
+          onDrop={handleCanvasDrop}
+          className="flex-1 min-w-0 min-h-0 relative bg-[#FBFBFD] dark:bg-[#202022]"
+        >
           <svg
             ref={svgRef}
             onPointerDown={handleCanvasPointerDown}
@@ -1589,6 +1694,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                   const isSelected = node.id === selectedNodeId;
                   const isHovered = node.id === hoveredNodeId;
                   const isSnapHover = activeDragPreview?.snapTarget?.nodeId === node.id;
+                  const isNoteDropTarget = externalNoteDrag?.targetNodeId === node.id;
                   const showPorts =
                     isSelected ||
                     isHovered ||
@@ -1603,10 +1709,11 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                   const isMissingLink = Boolean(node.linkedNoteId && !linkedFile);
 
                   const colorStyle = SHAPE_COLOR_STYLES[node.color] ?? SHAPE_COLOR_STYLES.neutral;
-                  const strokeClass = isSelected || isSnapHover
-                    ? 'stroke-[#0067C0] dark:stroke-[#60CDFF]'
-                    : colorStyle.strokeClass;
-                  const strokeWidth = isSelected || isSnapHover ? 2.2 : 1.5;
+                  const strokeClass =
+                    isSelected || isSnapHover || isNoteDropTarget
+                      ? 'stroke-[#0067C0] dark:stroke-[#60CDFF]'
+                      : colorStyle.strokeClass;
+                  const strokeWidth = isNoteDropTarget ? 2.6 : isSelected || isSnapHover ? 2.2 : 1.5;
 
                   return (
                     <g
@@ -1626,6 +1733,44 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                       }}
                       className={toolMode === 'connect' ? 'cursor-crosshair' : 'cursor-move'}
                     >
+                      {/* Outer highlight halo when dragging a Markdown note onto this shape */}
+                      {isNoteDropTarget &&
+                        (node.shape === 'decision' ? (
+                          <polygon
+                            points={`${node.width / 2},-6 ${node.width + 6},${node.height / 2} ${node.width / 2},${node.height + 6} -6,${node.height / 2}`}
+                            fill="none"
+                            strokeWidth={2}
+                            strokeDasharray="5 4"
+                            className="stroke-[#0067C0] dark:stroke-[#60CDFF] pointer-events-none"
+                          />
+                        ) : node.shape === 'pill' ? (
+                          <rect
+                            x={-5}
+                            y={-5}
+                            width={node.width + 10}
+                            height={node.height + 10}
+                            rx={(node.height + 10) / 2}
+                            ry={(node.height + 10) / 2}
+                            fill="none"
+                            strokeWidth={2}
+                            strokeDasharray="5 4"
+                            className="stroke-[#0067C0] dark:stroke-[#60CDFF] pointer-events-none"
+                          />
+                        ) : (
+                          <rect
+                            x={-5}
+                            y={-5}
+                            width={node.width + 10}
+                            height={node.height + 10}
+                            rx={13}
+                            ry={13}
+                            fill="none"
+                            strokeWidth={2}
+                            strokeDasharray="5 4"
+                            className="stroke-[#0067C0] dark:stroke-[#60CDFF] pointer-events-none"
+                          />
+                        ))}
+
                       {/* Shape Geometry */}
                       {node.shape === 'decision' ? (
                         <polygon
@@ -1920,18 +2065,78 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                     />
                   );
                 })()}
+              {/* Ghost Box Preview when dragging a Markdown note from sidebar onto empty canvas */}
+              {externalNoteDrag &&
+                !externalNoteDrag.targetNodeId &&
+                (() => {
+                  const boxSize = getDefaultShapeSize('rectangle');
+                  const rawX = externalNoteDrag.worldPt.x - boxSize.width / 2;
+                  const rawY = externalNoteDrag.worldPt.y - boxSize.height / 2;
+                  const gx = snapToGridEnabled ? snapToGrid(rawX) : rawX;
+                  const gy = snapToGridEnabled ? snapToGrid(rawY) : rawY;
+                  const blueStyle = SHAPE_COLOR_STYLES.blue;
+                  return (
+                    <g
+                      transform={`translate(${gx}, ${gy})`}
+                      className="pointer-events-none opacity-80"
+                    >
+                      <rect
+                        x={0}
+                        y={0}
+                        width={boxSize.width}
+                        height={boxSize.height}
+                        rx={10}
+                        ry={10}
+                        strokeWidth={2}
+                        strokeDasharray="6 4"
+                        className={`${blueStyle.fillClass} stroke-[#0067C0] dark:stroke-[#60CDFF]`}
+                      />
+                      <foreignObject
+                        x={10}
+                        y={8}
+                        width={boxSize.width - 20}
+                        height={boxSize.height - 16}
+                      >
+                        <div className="w-full h-full flex items-center justify-center gap-1.5 text-[12px] font-medium text-[#0067C0] dark:text-[#60CDFF]">
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                          <span>New linked box</span>
+                        </div>
+                      </foreignObject>
+                    </g>
+                  );
+                })()}
             </g>
           </svg>
 
+          {/* Drop Target Hint Banner when dragging a Markdown note from the sidebar */}
+          {externalNoteDrag && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0067C0] dark:bg-[#60CDFF] text-white dark:text-[#141414] text-[12px] font-medium shadow-md">
+              {externalNoteDrag.targetNodeId ? (
+                <>
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    Drop to link note to &ldquo;
+                    {nodeMap.get(externalNoteDrag.targetNodeId)?.label || 'Untitled Step'}&rdquo;
+                  </span>
+                </>
+              ) : (
+                <>
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Drop to create a linked note box</span>
+                </>
+              )}
+            </div>
+          )}
+
           {/* Empty Canvas Helper Overlay */}
-          {activeDoc.nodes.length === 0 && (
+          {activeDoc.nodes.length === 0 && !externalNoteDrag && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
               <div className="pointer-events-auto max-w-md rounded-xl bg-white/95 dark:bg-[#27272A]/95 border border-black/[0.08] dark:border-white/[0.08] p-6 text-center shadow-sm space-y-3">
                 <h3 className="text-[16px] font-semibold text-[#1A1A1A] dark:text-[#F3F3F3]">
                   Start building your flowchart
                 </h3>
                 <p className="text-[13px] leading-relaxed text-[#5C5C5C] dark:text-[#A4A4A4]">
-                  Double-click anywhere on the infinite canvas to place a shape, or drop existing Markdown notes directly into the flow.
+                  Double-click anywhere on the infinite canvas to place a shape, or drag Markdown notes from the sidebar directly onto the canvas or any shape.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   <button

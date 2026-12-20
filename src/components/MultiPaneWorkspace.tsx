@@ -609,23 +609,32 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
 
               {paneFile ? (
                 isFlowchartFile(paneFile.name) ? (
-                  <Suspense
-                    fallback={
-                      <div className="flex-1 flex items-center justify-center bg-[#FBFBFD] dark:bg-[#202022] text-[12.5px] text-[#6B6B6B] dark:text-[#9A9A9A]">
-                        Loading flowchart...
-                      </div>
-                    }
+                  <div
+                    className="flex-1 flex flex-col min-w-0 min-h-0"
+                    onDragEnter={(e) => {
+                      if (e.dataTransfer.types.includes('application/x-mica-markdown-note-id')) {
+                        setDragOverPane((prev) => (prev === paneIndex ? null : prev));
+                      }
+                    }}
                   >
-                    <FlowchartView
-                      file={paneFile}
-                      workspaceNodes={workspaceNodes}
-                      onChangeContent={(val) => onChangeFileContent(paneFile.id, val)}
-                      onOpenNote={(fileId) => onOpenNoteFromFlowchart(fileId, paneIndex)}
-                      onCreateNoteFromShape={onCreateNoteFromFlowchartShape}
-                      compact
-                      isActivePane={isActive}
-                    />
-                  </Suspense>
+                    <Suspense
+                      fallback={
+                        <div className="flex-1 flex items-center justify-center bg-[#FBFBFD] dark:bg-[#202022] text-[12.5px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+                          Loading flowchart...
+                        </div>
+                      }
+                    >
+                      <FlowchartView
+                        file={paneFile}
+                        workspaceNodes={workspaceNodes}
+                        onChangeContent={(val) => onChangeFileContent(paneFile.id, val)}
+                        onOpenNote={(fileId) => onOpenNoteFromFlowchart(fileId, paneIndex)}
+                        onCreateNoteFromShape={onCreateNoteFromFlowchartShape}
+                        compact
+                        isActivePane={isActive}
+                      />
+                    </Suspense>
+                  </div>
                 ) : (
                   <MarkdownWorkspace
                     activeFile={paneFile}

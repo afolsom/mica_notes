@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -6,6 +6,7 @@ import {
   FileText,
   Maximize2,
   Search,
+  Workflow,
   X,
 } from 'lucide-react';
 import {
@@ -16,8 +17,13 @@ import {
   WorkspaceNode,
 } from '../types/notes';
 import { UnlinkedMentionEntry } from '../utils/backlinksUtils';
+import { isFlowchartFile } from '../utils/localFs';
 import { FormatAction } from '../utils/markdownUtils';
 import { MarkdownWorkspace, WorkspaceInspectorRail } from './MarkdownWorkspace';
+
+const FlowchartView = lazy(() =>
+  import('./FlowchartView').then((m) => ({ default: m.FlowchartView }))
+);
 
 interface MultiPaneWorkspaceProps {
   paneLayout: PaneLayout;
@@ -36,6 +42,7 @@ interface MultiPaneWorkspaceProps {
   onFocusPane: (paneIndex: number) => void;
   onSelectPaneFile: (paneIndex: number, fileId: string | null) => void;
   onCreateNoteInPane: (paneIndex: number) => void;
+  onCreateFlowchartInPane: (paneIndex: number) => void;
   onMaximizePane: (paneIndex: number) => void;
   onClosePane: (paneIndex: number) => void;
   onChangeFileContent: (fileId: string, nextContent: string) => void;
@@ -47,6 +54,12 @@ interface MultiPaneWorkspaceProps {
   onCreateFirstNote: () => void;
   onOpenLocalFolder: () => void;
   onOpenWikiLink: (paneIndex: number, target: string, heading?: string) => void;
+  onOpenNoteFromFlowchart: (fileId: string, sourcePaneIndex: number) => void;
+  onCreateNoteFromFlowchartShape: (
+    title: string,
+    notes: string | undefined,
+    parentFolderId: string | null
+  ) => Promise<WorkspaceNode | null>;
   onJumpToNoteLine: (fileId: string, line: number) => void;
   onLinkUnlinkedMention: (mention: UnlinkedMentionEntry) => void;
 }
@@ -64,6 +77,7 @@ interface PaneHeaderProps {
   onClosePicker: () => void;
   onSelectFile: (fileId: string) => void;
   onCreateNote: () => void;
+  onCreateFlowchart: () => void;
   onMaximize: () => void;
   onCloseOrClear: () => void;
 }
@@ -81,6 +95,7 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
   onClosePicker,
   onSelectFile,
   onCreateNote,
+  onCreateFlowchart,
   onMaximize,
   onCloseOrClear,
 }) => {
@@ -148,18 +163,28 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
             e.stopPropagation();
             onTogglePicker();
           }}
-          title={file ? `${file.id} — Click to switch note` : 'Choose a note for this pane'}
+          title={file ? `${file.id} — Click to switch file` : 'Choose a note or flowchart for this pane'}
           className="flex items-center gap-1.5 min-w-0 max-w-full h-7 px-2 rounded-md text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
         >
-          <FileText
-            className={`w-3.5 h-3.5 shrink-0 ${
-              file
-                ? isActive
+          {file && isFlowchartFile(file.name) ? (
+            <Workflow
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isActive
                   ? 'text-[#0067C0] dark:text-[#60CDFF]'
                   : 'text-[#5C5C5C] dark:text-[#9E9E9E]'
-                : 'text-[#9A9A9A] dark:text-[#6E6E6E]'
-            }`}
-          />
+              }`}
+            />
+          ) : (
+            <FileText
+              className={`w-3.5 h-3.5 shrink-0 ${
+                file
+                  ? isActive
+                    ? 'text-[#0067C0] dark:text-[#60CDFF]'
+                    : 'text-[#5C5C5C] dark:text-[#9E9E9E]'
+                  : 'text-[#9A9A9A] dark:text-[#6E6E6E]'
+              }`}
+            />
+          )}
           <span
             className={`text-[12.5px] truncate ${
               file
@@ -169,7 +194,7 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
                 : 'text-[#767676] dark:text-[#8E8E8E]'
             }`}
           >
-            {file ? file.name : 'Select a note...'}
+            {file ? file.name : 'Select a file...'}
           </span>
           {isDirty && (
             <span
@@ -202,7 +227,7 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Switch note in pane..."
+                  placeholder="Switch note or flowchart..."
                   className="w-full text-[12px] bg-transparent outline-none text-[#1A1A1A] dark:text-[#F3F3F3] placeholder:text-[#8A8A8A]"
                 />
               </div>
@@ -211,12 +236,13 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
             <div className="max-h-56 overflow-y-auto py-1">
               {filteredFiles.length === 0 ? (
                 <div className="px-3 py-4 text-center text-[12px] text-[#767676] dark:text-[#8A8A8A]">
-                  No matching notes
+                  No matching files
                 </div>
               ) : (
                 filteredFiles.map((item) => {
                   const isCurrent = file?.id === item.id;
                   const openElsewhere = !isCurrent && visibleFileIds.has(item.id);
+                  const itemIsFlow = isFlowchartFile(item.name);
                   return (
                     <button
                       key={item.id}
@@ -231,13 +257,20 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
                           : 'text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.045] dark:hover:bg-white/[0.07]'
                       }`}
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[12.5px] font-medium truncate">{item.name}</div>
-                        {item.parentId && (
-                          <div className="text-[10.5px] text-[#767676] dark:text-[#8E8E8E] truncate">
-                            {item.parentId}
-                          </div>
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        {itemIsFlow ? (
+                          <Workflow className="w-3.5 h-3.5 shrink-0 text-[#0067C0] dark:text-[#60CDFF]" />
+                        ) : (
+                          <FileText className="w-3.5 h-3.5 shrink-0 text-[#6E6E6E] dark:text-[#969696]" />
                         )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12.5px] font-medium truncate">{item.name}</div>
+                          {item.parentId && (
+                            <div className="text-[10.5px] text-[#767676] dark:text-[#8E8E8E] truncate">
+                              {item.parentId}
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {openElsewhere && (
@@ -253,17 +286,28 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
               )}
             </div>
 
-            <div className="p-1.5 border-t border-black/[0.06] dark:border-white/[0.06] bg-[#FAFAFC] dark:bg-[#252527]">
+            <div className="p-1.5 border-t border-black/[0.06] dark:border-white/[0.06] bg-[#FAFAFC] dark:bg-[#252527] grid grid-cols-2 gap-1">
               <button
                 type="button"
                 onClick={() => {
                   onClosePicker();
                   onCreateNote();
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/10 dark:hover:bg-[#60CDFF]/15 transition-colors cursor-pointer"
+                className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[12px] font-medium text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/10 dark:hover:bg-[#60CDFF]/15 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
-                <span>New Note in Pane {paneIndex + 1}</span>
+                <span>+ Note</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClosePicker();
+                  onCreateFlowchart();
+                }}
+                className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[12px] font-medium text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/10 dark:hover:bg-[#60CDFF]/15 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Workflow className="w-3.5 h-3.5" />
+                <span>+ Flow</span>
               </button>
             </div>
           </div>
@@ -323,6 +367,7 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
   onFocusPane,
   onSelectPaneFile,
   onCreateNoteInPane,
+  onCreateFlowchartInPane,
   onMaximizePane,
   onClosePane,
   onChangeFileContent,
@@ -334,6 +379,8 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
   onCreateFirstNote,
   onOpenLocalFolder,
   onOpenWikiLink,
+  onOpenNoteFromFlowchart,
+  onCreateNoteFromFlowchartShape,
   onJumpToNoteLine,
   onLinkUnlinkedMention,
 }) => {
@@ -423,11 +470,32 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
     [nodesMap, onSelectPaneFile]
   );
 
-  // Single-pane layout delegates directly to MarkdownWorkspace with zero extra chrome
+  // Single-pane layout delegates directly to FlowchartView or MarkdownWorkspace with zero extra chrome
   if (paneLayout === 'single') {
     const singleFileId = paneFileIds[0] ?? null;
     const singleNode = singleFileId ? nodesMap.get(singleFileId) ?? null : null;
     const singleFile = singleNode && singleNode.type === 'file' ? singleNode : null;
+
+    if (singleFile && isFlowchartFile(singleFile.name)) {
+      return (
+        <Suspense
+          fallback={
+            <div className="flex-1 flex items-center justify-center bg-[#FBFBFD] dark:bg-[#202022] text-[13px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+              Loading flowchart editor...
+            </div>
+          }
+        >
+          <FlowchartView
+            file={singleFile}
+            workspaceNodes={workspaceNodes}
+            onChangeContent={(val) => onChangeFileContent(singleFile.id, val)}
+            onOpenNote={(fileId) => onOpenNoteFromFlowchart(fileId, 0)}
+            onCreateNoteFromShape={onCreateNoteFromFlowchartShape}
+            isActivePane
+          />
+        </Suspense>
+      );
+    }
 
     return (
       <MarkdownWorkspace
@@ -534,60 +602,89 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
                 }
                 onSelectFile={(fileId) => onSelectPaneFile(paneIndex, fileId)}
                 onCreateNote={() => onCreateNoteInPane(paneIndex)}
+                onCreateFlowchart={() => onCreateFlowchartInPane(paneIndex)}
                 onMaximize={() => onMaximizePane(paneIndex)}
                 onCloseOrClear={() => onClosePane(paneIndex)}
               />
 
               {paneFile ? (
-                <MarkdownWorkspace
-                  activeFile={paneFile}
-                  workspaceNodes={workspaceNodes}
-                  viewMode={viewMode}
-                  splitRatio={splitRatio}
-                  onChangeSplitRatio={onChangeSplitRatio}
-                  syncScroll={syncScroll}
-                  outlineOpen={false}
-                  backlinksOpen={false}
-                  editorRef={paneEditorRefs[paneIndex]}
-                  onChangeContent={(val) => onChangeFileContent(paneFile.id, val)}
-                  onCursorChange={(pos) => onCursorChange(paneIndex, pos)}
-                  onFormatShortcut={onFormatShortcut}
-                  onSaveShortcut={onSaveShortcut}
-                  onUndoShortcut={onUndoShortcut}
-                  onRedoShortcut={onRedoShortcut}
-                  onCreateFirstNote={() => onCreateNoteInPane(paneIndex)}
-                  onOpenLocalFolder={onOpenLocalFolder}
-                  onOpenWikiLink={(target, heading) => onOpenWikiLink(paneIndex, target, heading)}
-                  onJumpToNoteLine={onJumpToNoteLine}
-                  onLinkUnlinkedMention={onLinkUnlinkedMention}
-                  compact
-                  hideInspector
-                />
+                isFlowchartFile(paneFile.name) ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center bg-[#FBFBFD] dark:bg-[#202022] text-[12.5px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+                        Loading flowchart...
+                      </div>
+                    }
+                  >
+                    <FlowchartView
+                      file={paneFile}
+                      workspaceNodes={workspaceNodes}
+                      onChangeContent={(val) => onChangeFileContent(paneFile.id, val)}
+                      onOpenNote={(fileId) => onOpenNoteFromFlowchart(fileId, paneIndex)}
+                      onCreateNoteFromShape={onCreateNoteFromFlowchartShape}
+                      compact
+                      isActivePane={isActive}
+                    />
+                  </Suspense>
+                ) : (
+                  <MarkdownWorkspace
+                    activeFile={paneFile}
+                    workspaceNodes={workspaceNodes}
+                    viewMode={viewMode}
+                    splitRatio={splitRatio}
+                    onChangeSplitRatio={onChangeSplitRatio}
+                    syncScroll={syncScroll}
+                    outlineOpen={false}
+                    backlinksOpen={false}
+                    editorRef={paneEditorRefs[paneIndex]}
+                    onChangeContent={(val) => onChangeFileContent(paneFile.id, val)}
+                    onCursorChange={(pos) => onCursorChange(paneIndex, pos)}
+                    onFormatShortcut={onFormatShortcut}
+                    onSaveShortcut={onSaveShortcut}
+                    onUndoShortcut={onUndoShortcut}
+                    onRedoShortcut={onRedoShortcut}
+                    onCreateFirstNote={() => onCreateNoteInPane(paneIndex)}
+                    onOpenLocalFolder={onOpenLocalFolder}
+                    onOpenWikiLink={(target, heading) => onOpenWikiLink(paneIndex, target, heading)}
+                    onJumpToNoteLine={onJumpToNoteLine}
+                    onLinkUnlinkedMention={onLinkUnlinkedMention}
+                    compact
+                    hideInspector
+                  />
+                )
               ) : (
                 <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center bg-[#FAFAFC] dark:bg-[#242426]">
-                  <div className="max-w-[260px] space-y-3">
+                  <div className="max-w-[290px] space-y-3">
                     <div className="text-[13.5px] font-medium text-[#1A1A1A] dark:text-[#EFEFEF]">
                       Pane {paneIndex + 1} is empty
                     </div>
                     <p className="text-[12px] leading-relaxed text-[#6B6B6B] dark:text-[#9A9A9A]">
-                      Choose a note from the pane header, create a new one, or drag a note from Explorer.
+                      Choose a note or flowchart from the pane header, create a new one, or drag a file from Explorer.
                     </p>
-                    <div className="flex items-center justify-center gap-2 pt-0.5">
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
                       <button
                         type="button"
                         onClick={() => setOpenPickerPane(paneIndex)}
-                        className="flex items-center gap-1.5 h-8 px-3 rounded-md text-[12px] font-medium bg-white dark:bg-[#2F2F32] hover:bg-[#EFEFF2] dark:hover:bg-[#38383C] text-[#1A1A1A] dark:text-[#F3F3F3] border border-black/[0.08] dark:border-white/[0.1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[12px] font-medium bg-white dark:bg-[#2F2F32] hover:bg-[#EFEFF2] dark:hover:bg-[#38383C] text-[#1A1A1A] dark:text-[#F3F3F3] border border-black/[0.08] dark:border-white/[0.1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <FileText className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
-                        <span>Choose Note</span>
+                        <span>Choose File</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onCreateNoteInPane(paneIndex)}
-                        className="flex items-center gap-1.5 h-8 px-3 rounded-md text-[12px] font-medium bg-[#0067C0] hover:bg-[#005A9E] dark:bg-[#60CDFF] dark:hover:bg-[#7AD5FF] text-white dark:text-[#141414] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[12px] font-medium bg-[#0067C0] hover:bg-[#005A9E] dark:bg-[#60CDFF] dark:hover:bg-[#7AD5FF] text-white dark:text-[#141414] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <FilePlus2 className="w-3.5 h-3.5" />
-                        <span>New Note</span>
+                        <span>+ Note</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onCreateFlowchartInPane(paneIndex)}
+                        className="flex items-center gap-1.5 h-8 px-2.5 rounded-md text-[12px] font-medium bg-white dark:bg-[#2F2F32] hover:bg-[#EFEFF2] dark:hover:bg-[#38383C] text-[#0067C0] dark:text-[#60CDFF] border border-[#0067C0]/30 dark:border-[#60CDFF]/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Workflow className="w-3.5 h-3.5" />
+                        <span>+ Flow</span>
                       </button>
                     </div>
                   </div>
@@ -640,17 +737,19 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
         )}
       </div>
 
-      {/* Single Shared Right Inspector Rail synced to the Active Pane */}
-      <WorkspaceInspectorRail
-        activeFile={activeValidFile}
-        workspaceNodes={workspaceNodes}
-        outlineOpen={outlineOpen}
-        backlinksOpen={backlinksOpen}
-        onJumpToHeading={handleJumpActiveHeading}
-        onOpenWikiLink={(target, heading) => onOpenWikiLink(activePaneIndex, target, heading)}
-        onJumpToNoteLine={onJumpToNoteLine}
-        onLinkUnlinkedMention={onLinkUnlinkedMention}
-      />
+      {/* Single Shared Right Inspector Rail synced to the Active Markdown Pane */}
+      {activeValidFile && !isFlowchartFile(activeValidFile.name) && (
+        <WorkspaceInspectorRail
+          activeFile={activeValidFile}
+          workspaceNodes={workspaceNodes}
+          outlineOpen={outlineOpen}
+          backlinksOpen={backlinksOpen}
+          onJumpToHeading={handleJumpActiveHeading}
+          onOpenWikiLink={(target, heading) => onOpenWikiLink(activePaneIndex, target, heading)}
+          onJumpToNoteLine={onJumpToNoteLine}
+          onLinkUnlinkedMention={onLinkUnlinkedMention}
+        />
+      )}
     </div>
   );
 };

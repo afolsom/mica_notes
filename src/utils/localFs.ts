@@ -8,10 +8,20 @@ import {
 } from '../types/notes';
 
 export const ALLOWED_EXTENSIONS = ['.md', '.markdown', '.txt'];
+export const FLOWCHART_EXTENSIONS = ['.flow', '.flow.json'];
 
 export function isSupportedMarkdownFile(filename: string): boolean {
   const lower = filename.toLowerCase();
   return ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+export function isFlowchartFile(filename: string): boolean {
+  const lower = filename.toLowerCase();
+  return FLOWCHART_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+export function isSupportedWorkspaceFile(filename: string): boolean {
+  return isSupportedMarkdownFile(filename) || isFlowchartFile(filename);
 }
 
 export function sanitizeName(raw: string): string {
@@ -26,6 +36,41 @@ export function ensureMarkdownExtension(raw: string): string {
   if (!clean) return 'Untitled.md';
   if (isSupportedMarkdownFile(clean)) return clean;
   return `${clean}.md`;
+}
+
+export function ensureFlowchartExtension(raw: string): string {
+  const clean = sanitizeName(raw);
+  if (!clean) return 'Untitled Flowchart.flow';
+  if (isFlowchartFile(clean)) return clean;
+  return `${clean}.flow`;
+}
+
+export function stripFlowchartExtension(filename: string): string {
+  return filename.replace(/\.flow(\.json)?$/i, '');
+}
+
+export function stripWorkspaceExtension(filename: string): string {
+  if (isFlowchartFile(filename)) {
+    return stripFlowchartExtension(filename);
+  }
+  return filename.replace(/\.(md|markdown|txt)$/i, '');
+}
+
+export function splitFileNameAndExt(filename: string): { stem: string; ext: string } {
+  if (filename.toLowerCase().endsWith('.flow.json')) {
+    return {
+      stem: filename.slice(0, -'.flow.json'.length),
+      ext: filename.slice(-'.flow.json'.length),
+    };
+  }
+  const dotIdx = filename.lastIndexOf('.');
+  if (dotIdx > 0) {
+    return {
+      stem: filename.slice(0, dotIdx),
+      ext: filename.slice(dotIdx),
+    };
+  }
+  return { stem: filename, ext: '' };
 }
 
 export function joinPath(parentId: string | null, name: string): string {
@@ -230,7 +275,7 @@ export async function readLocalDirectoryRecursive(
       const nested = await readLocalDirectoryRecursive(handle, folderPath);
       nodes.push(...nested);
     } else if (handle.kind === 'file') {
-      if (!isSupportedMarkdownFile(name)) continue;
+      if (!isSupportedWorkspaceFile(name)) continue;
       try {
         const file = await handle.getFile();
         const content = await file.text();
@@ -338,9 +383,12 @@ export async function moveFolderOnDisk(
   await deleteEntryOnDisk(root, oldFolderPath, true);
 }
 
-// Download a single note as a .md file to the local machine
+// Download a single workspace file (.md or .flow) to the local machine
 export function downloadSingleFile(name: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+  const mimeType = isFlowchartFile(name)
+    ? 'application/json;charset=utf-8'
+    : 'text/markdown;charset=utf-8';
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -389,7 +437,7 @@ export async function parseImportedFileList(
 
   const files = Array.from(fileList);
   for (const file of files) {
-    if (!isSupportedMarkdownFile(file.name)) continue;
+    if (!isSupportedWorkspaceFile(file.name)) continue;
 
     const rawRel =
       (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
@@ -414,7 +462,10 @@ export async function parseImportedFileList(
       currentParent = folderPath;
     }
 
-    const fileName = ensureMarkdownExtension(segments[segments.length - 1] || file.name);
+    const rawLeaf = segments[segments.length - 1] || file.name;
+    const fileName = isFlowchartFile(rawLeaf)
+      ? ensureFlowchartExtension(rawLeaf)
+      : ensureMarkdownExtension(rawLeaf);
     const filePath = joinPath(currentParent, fileName);
     const content = await file.text();
     imported.push({

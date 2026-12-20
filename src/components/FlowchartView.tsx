@@ -1,11 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   Check,
-  ChevronDown,
   Circle,
   Copy,
   Diamond,
@@ -18,7 +16,6 @@ import {
   Maximize2,
   Minus,
   MousePointer,
-  Pencil,
   Plus,
   Redo2,
   Search,
@@ -26,7 +23,6 @@ import {
   StickyNote,
   Trash2,
   Undo2,
-  Workflow,
   X,
 } from 'lucide-react';
 import {
@@ -50,27 +46,26 @@ import {
   getDefaultShapeSize,
   getPortPoint,
   isPointInsideShape,
+  parseFlowchartContent,
   Point2D,
+  serializeFlowchartContent,
   SHAPE_COLOR_STYLES,
   snapToGrid,
 } from '../utils/flowchartUtils';
+import { isFlowchartFile } from '../utils/localFs';
 
-interface FlowchartViewProps {
-  documents: FlowchartDocument[];
-  activeDocId: string;
+export interface FlowchartViewProps {
+  file: WorkspaceNode;
   workspaceNodes: WorkspaceNode[];
-  onUpdateDocument: (doc: FlowchartDocument) => void;
-  onSelectDocument: (docId: string) => void;
-  onCreateDocument: (name?: string) => void;
-  onRenameDocument: (docId: string, newName: string) => void;
-  onDeleteDocument: (docId: string) => void;
+  onChangeContent: (nextContent: string) => void;
   onOpenNote: (fileId: string) => void;
   onCreateNoteFromShape: (
     title: string,
     notes: string | undefined,
     parentFolderId: string | null
   ) => Promise<WorkspaceNode | null>;
-  onCloseFlowchart: () => void;
+  compact?: boolean;
+  isActivePane?: boolean;
 }
 
 interface ViewportTransform {
@@ -194,21 +189,29 @@ function computeSpawnedNodePlacement(
 }
 
 export const FlowchartView: React.FC<FlowchartViewProps> = ({
-  documents,
-  activeDocId,
+  file,
   workspaceNodes,
-  onUpdateDocument,
-  onSelectDocument,
-  onCreateDocument,
-  onRenameDocument,
-  onDeleteDocument,
+  onChangeContent,
   onOpenNote,
   onCreateNoteFromShape,
-  onCloseFlowchart,
+  compact = false,
+  isActivePane = true,
 }) => {
+  const svgUid = useId().replace(/:/g, '');
+  const dotGridId = `flowchart-dot-grid-${svgUid}`;
+  const arrowEndId = `flow-arrow-end-${svgUid}`;
+  const arrowStartId = `flow-arrow-start-${svgUid}`;
+
   const activeDoc = useMemo(
-    () => documents.find((d) => d.id === activeDocId) ?? documents[0],
-    [documents, activeDocId]
+    () => parseFlowchartContent(file.content, file.id, file.name),
+    [file.content, file.id, file.name]
+  );
+
+  const onUpdateDocument = useCallback(
+    (nextDoc: FlowchartDocument) => {
+      onChangeContent(serializeFlowchartContent(nextDoc));
+    },
+    [onChangeContent]
   );
 
   const svgRef = useRef<SVGSVGElement>(null);
@@ -225,10 +228,6 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
   const [editingTextDraft, setEditingTextDraft] = useState<string>('');
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [editingEdgeDraft, setEditingEdgeDraft] = useState<string>('');
-
-  const [showDocMenu, setShowDocMenu] = useState(false);
-  const [renamingDoc, setRenamingDoc] = useState(false);
-  const [docNameDraft, setDocNameDraft] = useState('');
 
   const [showNotePicker, setShowNotePicker] = useState<'add-to-canvas' | 'link-selected' | null>(
     null
@@ -252,15 +251,11 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
     isPanning?: boolean;
   } | null>(null);
 
-  const docMenuRef = useRef<HTMLDivElement>(null);
   const notePickerRef = useRef<HTMLDivElement>(null);
 
   // Close popovers on outside click
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      if (docMenuRef.current && !docMenuRef.current.contains(e.target as Node)) {
-        setShowDocMenu(false);
-      }
       if (notePickerRef.current && !notePickerRef.current.contains(e.target as Node)) {
         setShowNotePicker(null);
       }
@@ -282,7 +277,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
   const workspaceFilesMap = useMemo(() => {
     const map = new Map<string, WorkspaceNode>();
     for (const n of workspaceNodes) {
-      if (n.type === 'file') map.set(n.id, n);
+      if (n.type === 'file' && !isFlowchartFile(n.name)) map.set(n.id, n);
     }
     return map;
   }, [workspaceNodes]);
@@ -290,7 +285,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
   const workspaceFiles = useMemo(
     () =>
       workspaceNodes
-        .filter((n) => n.type === 'file')
+        .filter((n) => n.type === 'file' && !isFlowchartFile(n.name))
         .sort((a, b) => a.id.localeCompare(b.id, undefined, { sensitivity: 'base' })),
     [workspaceNodes]
   );
@@ -594,15 +589,17 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
     setSelectedEdgeId(null);
   }, [activeDoc, selectedNode, commitDocChange]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (scoped to active pane so side-by-side panes never conflict)
   useEffect(() => {
+    if (!isActivePane) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isTyping =
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'SELECT' ||
-        target?.isContentEditable;
+        target?.isContentEditable ||
+        Boolean(target?.closest('.cm-editor'));
 
       if (isTyping) return;
 
@@ -646,6 +643,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    isActivePane,
     handleUndo,
     handleRedo,
     duplicateSelectedNode,
@@ -1143,297 +1141,167 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
 
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-white dark:bg-[#272727] select-none">
-      {/* Top Flowchart Command Bar */}
-      <div className="bg-white dark:bg-[#272727] border-b border-black/[0.07] dark:border-white/[0.07] shrink-0">
-        {/* Row 1: Navigation, Flowchart Switcher, Undo/Redo, Zoom */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 border-b border-black/[0.05] dark:border-white/[0.05]">
-          <div className="flex items-center gap-2.5 min-w-0">
+      {/* Compact Single-Row Flowchart Command Bar */}
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 overflow-x-auto no-scrollbar bg-[#FAFAFC] dark:bg-[#242426] border-b border-black/[0.07] dark:border-white/[0.07] shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Select vs Connect Tool */}
+          <div className="flex items-center p-0.5 rounded-md bg-[#ECECEF] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.06] mr-1">
             <button
               type="button"
-              onClick={onCloseFlowchart}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium text-[#333333] dark:text-[#DCDCDC] bg-[#F3F3F5] dark:bg-[#323235] hover:bg-[#E7E7EB] dark:hover:bg-[#3D3D42] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Editor</span>
-            </button>
-
-            <Workflow className="w-4 h-4 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
-
-            {/* Active Flowchart Switcher / Inline Rename */}
-            <div ref={docMenuRef} className="relative flex items-center gap-1 min-w-0">
-              {renamingDoc ? (
-                <input
-                  autoFocus
-                  type="text"
-                  value={docNameDraft}
-                  onChange={(e) => setDocNameDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      if (docNameDraft.trim()) onRenameDocument(activeDoc.id, docNameDraft.trim());
-                      setRenamingDoc(false);
-                    } else if (e.key === 'Escape') {
-                      setRenamingDoc(false);
-                    }
-                  }}
-                  onBlur={() => {
-                    if (docNameDraft.trim()) onRenameDocument(activeDoc.id, docNameDraft.trim());
-                    setRenamingDoc(false);
-                  }}
-                  className="h-7 px-2 rounded text-[13px] font-semibold bg-[#F5F5F7] dark:bg-[#1E1E20] border border-[#0067C0] dark:border-[#60CDFF] text-[#1A1A1A] dark:text-[#F3F3F3] outline-none min-w-[160px]"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowDocMenu((prev) => !prev)}
-                  className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[13.5px] font-semibold text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <span className="truncate max-w-[180px]">{activeDoc.name}</span>
-                  <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
-                </button>
-              )}
-
-              {showDocMenu && (
-                <div className="absolute left-0 top-9 w-64 rounded-lg bg-white dark:bg-[#2C2C2E] border border-black/[0.1] dark:border-white/[0.1] shadow-xl z-50 overflow-hidden py-1">
-                  <div className="px-3 py-1 text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
-                    Saved Flowcharts
-                  </div>
-                  <div className="max-h-56 overflow-y-auto">
-                    {documents.map((doc) => {
-                      const isCur = doc.id === activeDoc.id;
-                      return (
-                        <div
-                          key={doc.id}
-                          className={`flex items-center justify-between gap-1 px-2.5 py-1.5 text-[12.5px] ${
-                            isCur
-                              ? 'bg-[#0067C0]/10 dark:bg-[#60CDFF]/15 text-[#0067C0] dark:text-[#60CDFF] font-medium'
-                              : 'text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectDocument(doc.id);
-                              setShowDocMenu(false);
-                            }}
-                            className="flex-1 truncate text-left cursor-pointer"
-                          >
-                            {doc.name}
-                          </button>
-                          <span className="text-[11px] opacity-65 tabular-nums shrink-0">
-                            {doc.nodes.length}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.07]" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDocMenu(false);
-                      onCreateDocument();
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12.5px] text-[#0067C0] dark:text-[#60CDFF] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New Flowchart</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDocMenu(false);
-                      setDocNameDraft(activeDoc.name);
-                      setRenamingDoc(true);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12.5px] text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5 text-[#5C5C5C] dark:text-[#A8A8A8]" />
-                    <span>Rename Flowchart</span>
-                  </button>
-                  {documents.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowDocMenu(false);
-                        onDeleteDocument(activeDoc.id);
-                      }}
-                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12.5px] text-[#C42B1C] dark:text-[#FF99A4] hover:bg-[#C42B1C]/10 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Flowchart</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <span className="text-[12px] text-[#6B6B6B] dark:text-[#9A9A9A] tabular-nums whitespace-nowrap hidden sm:inline">
-              · {activeDoc.nodes.length} {activeDoc.nodes.length === 1 ? 'shape' : 'shapes'} ·{' '}
-              {activeDoc.edges.length} {activeDoc.edges.length === 1 ? 'arrow' : 'arrows'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={undoStack.length === 0}
-              title="Undo (Ctrl+Z)"
-              aria-label="Undo"
-              className="flex items-center justify-center w-7 h-7 rounded-md text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={redoStack.length === 0}
-              title="Redo (Ctrl+Y)"
-              aria-label="Redo"
-              className="flex items-center justify-center w-7 h-7 rounded-md text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
-
-            <div aria-hidden="true" className="w-px h-4 mx-0.5 bg-black/[0.1] dark:bg-white/[0.1]" />
-
-            <button
-              type="button"
-              onClick={() => setSnapToGridEnabled((prev) => !prev)}
-              title="Snap shapes to grid"
-              className={`h-7 px-2 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                snapToGridEnabled
-                  ? 'bg-[#0067C0]/12 dark:bg-[#60CDFF]/18 text-[#0067C0] dark:text-[#60CDFF]'
-                  : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+              onClick={() => setToolMode('select')}
+              title="Select & move shapes"
+              className={`flex items-center gap-1 h-6 px-2 rounded text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                toolMode === 'select'
+                  ? 'bg-white dark:bg-[#323235] text-[#1A1A1A] dark:text-[#F3F3F3] shadow-xs'
+                  : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:text-[#1A1A1A] dark:hover:text-white'
               }`}
             >
-              Snap
+              <MousePointer className="w-3 h-3" />
+              {!compact && <span>Select</span>}
             </button>
-
-            <div className="flex items-center gap-0.5 rounded-md bg-[#F3F3F5] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.06] p-0.5">
-              <button
-                type="button"
-                onClick={() => zoomAroundCenter(0.84)}
-                title="Zoom out"
-                aria-label="Zoom out"
-                className="w-6 h-6 flex items-center justify-center rounded text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <span className="px-1.5 text-[11px] font-mono tabular-nums text-[#5C5C5C] dark:text-[#A8A8A8] min-w-[40px] text-center">
-                {Math.round(viewport.scale * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => zoomAroundCenter(1.18)}
-                title="Zoom in"
-                aria-label="Zoom in"
-                className="w-6 h-6 flex items-center justify-center rounded text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
             <button
               type="button"
-              onClick={() => fitCanvasToNodes(activeDoc.nodes)}
-              title="Fit flowchart to viewport"
-              className="flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => setToolMode((m) => (m === 'connect' ? 'select' : 'connect'))}
+              title="Drag from a shape to connect or create a linked shape"
+              className={`flex items-center gap-1 h-6 px-2 rounded text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                toolMode === 'connect'
+                  ? 'bg-[#0067C0] dark:bg-[#60CDFF] text-white dark:text-[#141414]'
+                  : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:text-[#1A1A1A] dark:hover:text-white'
+              }`}
             >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>Fit</span>
+              <ArrowUpRight className="w-3 h-3" />
+              <span>{compact ? 'Arrow' : 'Draw Arrow'}</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => addShapeAt('rectangle')}
+            title="Add Box shape"
+            className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Square className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
+            <span>Box</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => addShapeAt('decision')}
+            title="Add Decision diamond"
+            className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Diamond className="w-3.5 h-3.5 text-[#D97706] dark:text-[#F4C152]" />
+            {!compact && <span>Decision</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => addShapeAt('pill')}
+            title="Add Start / End pill"
+            className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Circle className="w-3.5 h-3.5 text-[#16A34A] dark:text-[#4ADE80]" />
+            {!compact && <span>Start / End</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => addShapeAt('note')}
+            title="Add Note Card shape"
+            className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <StickyNote className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
+            {!compact && <span>Note Card</span>}
+          </button>
+
+          <div aria-hidden="true" className="w-px h-4 mx-0.5 bg-black/[0.1] dark:bg-white/[0.1] shrink-0" />
+
+          {/* Drop Existing Note Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setNotePickerQuery('');
+              setShowNotePicker((p) => (p === 'add-to-canvas' ? null : 'add-to-canvas'));
+            }}
+            title="Add an existing Markdown note onto the canvas"
+            className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium bg-[#0067C0] hover:bg-[#005A9E] dark:bg-[#60CDFF] dark:hover:bg-[#7AD5FF] text-white dark:text-[#141414] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{compact ? 'Add Note' : 'Add Existing Note'}</span>
+          </button>
         </div>
 
-        {/* Row 2: Shape Palette, Existing Note Dropper, and Arrow Tool */}
-        <div className="flex items-center justify-between gap-2 px-4 py-1.5 overflow-x-auto no-scrollbar bg-[#FAFAFC] dark:bg-[#242426]">
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Select vs Connect Tool */}
-            <div className="flex items-center p-0.5 rounded-md bg-[#ECECEF] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.06] mr-1.5">
-              <button
-                type="button"
-                onClick={() => setToolMode('select')}
-                className={`flex items-center gap-1 h-6 px-2 rounded text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  toolMode === 'select'
-                    ? 'bg-white dark:bg-[#323235] text-[#1A1A1A] dark:text-[#F3F3F3] shadow-xs'
-                    : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:text-[#1A1A1A] dark:hover:text-white'
-                }`}
-              >
-                <MousePointer className="w-3 h-3" />
-                <span>Select</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setToolMode((m) => (m === 'connect' ? 'select' : 'connect'))}
-                title="Drag between any two shapes to connect with a clinging arrow"
-                className={`flex items-center gap-1 h-6 px-2 rounded text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  toolMode === 'connect'
-                    ? 'bg-[#0067C0] dark:bg-[#60CDFF] text-white dark:text-[#141414]'
-                    : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:text-[#1A1A1A] dark:hover:text-white'
-                }`}
-              >
-                <ArrowUpRight className="w-3 h-3" />
-                <span>Draw Arrow</span>
-              </button>
-            </div>
+        {/* Right: Undo/Redo, Snap, Zoom & Fit */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoStack.length === 0}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+            className="flex items-center justify-center w-7 h-7 rounded-md text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+            className="flex items-center justify-center w-7 h-7 rounded-md text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
 
+          <div aria-hidden="true" className="w-px h-4 mx-0.5 bg-black/[0.1] dark:bg-white/[0.1] shrink-0" />
+
+          <button
+            type="button"
+            onClick={() => setSnapToGridEnabled((prev) => !prev)}
+            title="Snap shapes to grid"
+            className={`h-7 px-2 rounded-md text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              snapToGridEnabled
+                ? 'bg-[#0067C0]/12 dark:bg-[#60CDFF]/18 text-[#0067C0] dark:text-[#60CDFF]'
+                : 'text-[#5C5C5C] dark:text-[#A4A4A4] hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+            }`}
+          >
+            Snap
+          </button>
+
+          <div className="flex items-center gap-0.5 rounded-md bg-[#F0F0F2] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.06] p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => addShapeAt('rectangle')}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => zoomAroundCenter(0.84)}
+              title="Zoom out"
+              aria-label="Zoom out"
+              className="w-6 h-6 flex items-center justify-center rounded text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
             >
-              <Square className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
-              <span>Box</span>
+              <Minus className="w-3.5 h-3.5" />
             </button>
-
+            <span className="px-1 text-[11px] font-mono tabular-nums text-[#5C5C5C] dark:text-[#A8A8A8] min-w-[36px] text-center">
+              {Math.round(viewport.scale * 100)}%
+            </span>
             <button
               type="button"
-              onClick={() => addShapeAt('decision')}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => zoomAroundCenter(1.18)}
+              title="Zoom in"
+              aria-label="Zoom in"
+              className="w-6 h-6 flex items-center justify-center rounded text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
             >
-              <Diamond className="w-3.5 h-3.5 text-[#D97706] dark:text-[#F4C152]" />
-              <span>Decision</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => addShapeAt('pill')}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Circle className="w-3.5 h-3.5 text-[#16A34A] dark:text-[#4ADE80]" />
-              <span>Start / End</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => addShapeAt('note')}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.08] text-[#1A1A1A] dark:text-[#F3F3F3] hover:border-[#0067C0]/50 dark:hover:border-[#60CDFF]/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <StickyNote className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
-              <span>Note Card</span>
-            </button>
-
-            <div aria-hidden="true" className="w-px h-4 mx-1 bg-black/[0.1] dark:bg-white/[0.1]" />
-
-            {/* Drop Existing Note Button */}
-            <button
-              type="button"
-              onClick={() => {
-                setNotePickerQuery('');
-                setShowNotePicker((p) => (p === 'add-to-canvas' ? null : 'add-to-canvas'));
-              }}
-              className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium bg-[#0067C0] hover:bg-[#005A9E] dark:bg-[#60CDFF] dark:hover:bg-[#7AD5FF] text-white dark:text-[#141414] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Add Existing Note</span>
+              <Plus className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="text-[11.5px] text-[#6B6B6B] dark:text-[#9A9A9A] whitespace-nowrap shrink-0 hidden lg:block">
-            Double-click canvas to add box · Drag edge dots to connect or create a linked shape
-          </div>
+          <button
+            type="button"
+            onClick={() => fitCanvasToNodes(activeDoc.nodes)}
+            title="Fit flowchart to viewport"
+            className="flex items-center gap-1 h-7 px-2 rounded-md text-[11.5px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            {!compact && <span>Fit</span>}
+          </button>
         </div>
       </div>
 
@@ -1545,7 +1413,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
             <defs>
               {/* Infinite World-Locked Dot Grid Pattern */}
               <pattern
-                id="flowchart-dot-grid"
+                id={dotGridId}
                 width="24"
                 height="24"
                 patternUnits="userSpaceOnUse"
@@ -1561,7 +1429,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
 
               {/* Arrowhead Markers */}
               <marker
-                id="flow-arrow-end"
+                id={arrowEndId}
                 viewBox="0 0 12 12"
                 refX="10"
                 refY="6"
@@ -1572,7 +1440,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                 <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="currentColor" />
               </marker>
               <marker
-                id="flow-arrow-start"
+                id={arrowStartId}
                 viewBox="0 0 12 12"
                 refX="2"
                 refY="6"
@@ -1591,7 +1459,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
               y="0"
               width="100%"
               height="100%"
-              fill="url(#flowchart-dot-grid)"
+              fill={`url(#${dotGridId})`}
             />
 
             {/* World Space Group */}
@@ -1636,11 +1504,11 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                         strokeWidth={isSelected ? 2.6 : 1.9}
                         markerEnd={
                           edge.arrowMode === 'forward' || edge.arrowMode === 'both'
-                            ? 'url(#flow-arrow-end)'
+                            ? `url(#${arrowEndId})`
                             : undefined
                         }
                         markerStart={
-                          edge.arrowMode === 'both' ? 'url(#flow-arrow-start)' : undefined
+                          edge.arrowMode === 'both' ? `url(#${arrowStartId})` : undefined
                         }
                         className={`pointer-events-none transition-colors ${
                           isSelected
@@ -2047,7 +1915,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
                       stroke="currentColor"
                       strokeWidth={2.2}
                       strokeDasharray={activeDragPreview.snapTarget ? undefined : '5 4'}
-                      markerEnd="url(#flow-arrow-end)"
+                      markerEnd={`url(#${arrowEndId})`}
                       className="text-[#0067C0] dark:text-[#60CDFF] pointer-events-none"
                     />
                   );
@@ -2147,19 +2015,27 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
             </div>
           )}
 
-          {/* Quiet Floating Legend */}
-          <div className="pointer-events-none absolute bottom-3 left-4 flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-white/90 dark:bg-[#232325]/90 border border-black/[0.07] dark:border-white/[0.07] text-[11.5px] text-[#5C5C5C] dark:text-[#A4A4A4]">
-            <span>Drag canvas to pan</span>
-            <span aria-hidden="true">·</span>
-            <span>Scroll to zoom</span>
-            <span aria-hidden="true">·</span>
-            <span>Drag port dots to cling arrows</span>
-          </div>
+          {/* Quiet Floating Legend (shown in full single-pane view) */}
+          {!compact && (
+            <div className="pointer-events-none absolute bottom-3 left-4 flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-white/90 dark:bg-[#232325]/90 border border-black/[0.07] dark:border-white/[0.07] text-[11.5px] text-[#5C5C5C] dark:text-[#A4A4A4]">
+              <span>Drag canvas to pan</span>
+              <span aria-hidden="true">·</span>
+              <span>Scroll to zoom</span>
+              <span aria-hidden="true">·</span>
+              <span>Drag edge dots to connect or create a shape</span>
+            </div>
+          )}
         </div>
 
-        {/* Right-Side Inspector for Selected Shape or Arrow */}
+        {/* Right-Side Inspector for Selected Shape or Arrow (overlay in compact split panes so canvas keeps full space) */}
         {(selectedNode || selectedEdge) && (
-          <aside className="w-80 shrink-0 border-l border-black/[0.07] dark:border-white/[0.07] bg-[#F9F9FB] dark:bg-[#222224] flex flex-col min-h-0">
+          <aside
+            className={`${
+              compact
+                ? 'absolute right-0 top-0 bottom-0 z-30 w-72 max-w-[85%] shadow-xl'
+                : 'w-80 shrink-0'
+            } border-l border-black/[0.07] dark:border-white/[0.07] bg-[#F9F9FB] dark:bg-[#222224] flex flex-col min-h-0`}
+          >
             {selectedNode ? (
               <>
                 <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.06] shrink-0">

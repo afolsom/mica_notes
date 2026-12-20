@@ -9,9 +9,11 @@ import {
   Plus,
   Square,
   Sun,
+  Workflow,
   X,
 } from 'lucide-react';
 import { StorageSource, WorkspaceNode } from '../types/notes';
+import { isFlowchartFile } from '../utils/localFs';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleTabBarProps {
@@ -121,13 +123,23 @@ export const TitleTabBar: React.FC<TitleTabBarProps> = ({
                   : 'text-[#5C5C5C] dark:text-[#A8A8A8] hover:bg-black/[0.045] dark:hover:bg-white/[0.06] hover:text-[#1A1A1A] dark:hover:text-[#F3F3F3] mb-0.5 rounded-lg h-8'
               }`}
             >
-              <FileText
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  isActive
-                    ? 'text-[#0067C0] dark:text-[#60CDFF]'
-                    : 'text-[#767676] dark:text-[#8A8A8A]'
-                }`}
-              />
+              {isFlowchartFile(node.name) ? (
+                <Workflow
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isActive
+                      ? 'text-[#0067C0] dark:text-[#60CDFF]'
+                      : 'text-[#767676] dark:text-[#8A8A8A]'
+                  }`}
+                />
+              ) : (
+                <FileText
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isActive
+                      ? 'text-[#0067C0] dark:text-[#60CDFF]'
+                      : 'text-[#767676] dark:text-[#8A8A8A]'
+                  }`}
+                />
+              )}
               <span className="truncate flex-1">{node.name}</span>
               {isDirty && (
                 <span

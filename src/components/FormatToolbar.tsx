@@ -37,10 +37,10 @@ import {
   Strikethrough,
   Table,
   Undo2,
-  Workflow,
 } from 'lucide-react';
 import { PaneLayout, ViewMode, WorkspaceNode } from '../types/notes';
 import { CODE_LANGUAGES } from '../utils/codeLanguages';
+import { isFlowchartFile } from '../utils/localFs';
 import { FormatAction } from '../utils/markdownUtils';
 
 interface FormatToolbarProps {
@@ -56,7 +56,6 @@ interface FormatToolbarProps {
   backlinksOpen: boolean;
   backlinksCount: number;
   mindmapOpen: boolean;
-  flowchartOpen: boolean;
   onUndo: () => void;
   onRedo: () => void;
   onFormat: (action: FormatAction, option?: string) => void;
@@ -66,7 +65,6 @@ interface FormatToolbarProps {
   onToggleOutline: () => void;
   onToggleBacklinks: () => void;
   onToggleMindmap: () => void;
-  onToggleFlowchart: () => void;
   onSaveNow: () => void;
   onDownloadActive: () => void;
   onRenameActive: (newName: string) => void;
@@ -132,7 +130,6 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   backlinksOpen,
   backlinksCount,
   mindmapOpen,
-  flowchartOpen,
   onUndo,
   onRedo,
   onFormat,
@@ -142,7 +139,6 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onToggleOutline,
   onToggleBacklinks,
   onToggleMindmap,
-  onToggleFlowchart,
   onSaveNow,
   onDownloadActive,
   onRenameActive,
@@ -185,7 +181,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
 
   const pathSegments = activeFile ? activeFile.id.split('/') : [];
   const folderSegments = pathSegments.slice(0, -1);
-  const disabledFormatting = !activeFile || viewMode === 'preview';
+  const isFlowchartActive = Boolean(activeFile && isFlowchartFile(activeFile.name));
+  const disabledFormatting = !activeFile || viewMode === 'preview' || isFlowchartActive;
 
   const beginTitleEdit = () => {
     if (!activeFile) return;
@@ -203,7 +200,11 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   return (
     <div className="bg-white dark:bg-[#272727] border-b border-black/[0.07] dark:border-white/[0.07] shrink-0 select-none">
       {/* Row 1: Contextual Path Breadcrumb & File Actions */}
-      <div className="flex items-center justify-between gap-4 h-10 px-4 border-b border-black/[0.05] dark:border-white/[0.05]">
+      <div
+        className={`flex items-center justify-between gap-4 h-10 px-4 ${
+          isFlowchartActive ? '' : 'border-b border-black/[0.05] dark:border-white/[0.05]'
+        }`}
+      >
         <div className="flex items-center gap-1 min-w-0 text-[12.5px] text-[#6B6B6B] dark:text-[#9E9E9E]">
           <span className="truncate max-w-[140px] shrink-0">{rootLabel}</span>
           {folderSegments.map((seg, i) => (
@@ -258,25 +259,25 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
                 {
                   id: 'single',
                   label: '1',
-                  title: 'Single note view (1 pane)',
+                  title: 'Single view (1 pane)',
                   icon: Square,
                 },
                 {
                   id: 'vertical',
                   label: '2V',
-                  title: '2 notes side by side (vertical split)',
+                  title: '2 panes side by side (vertical split)',
                   icon: Columns2,
                 },
                 {
                   id: 'horizontal',
                   label: '2H',
-                  title: '2 notes stacked (horizontal split)',
+                  title: '2 panes stacked (horizontal split)',
                   icon: Rows2,
                 },
                 {
                   id: 'grid',
                   label: '4',
-                  title: '4 notes in a 2×2 square grid',
+                  title: '4 panes in a 2×2 square grid',
                   icon: LayoutGrid,
                 },
               ] as const
@@ -303,6 +304,23 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             })}
           </div>
 
+          {isFlowchartActive && (
+            <button
+              type="button"
+              onClick={onToggleMindmap}
+              title={mindmapOpen ? 'Return to Editor' : 'Open Backlink Mindmap'}
+              aria-label="Open Backlink Mindmap"
+              className={`flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mindmapOpen
+                  ? 'bg-[#0067C0]/12 dark:bg-[#60CDFF]/18 text-[#0067C0] dark:text-[#60CDFF]'
+                  : 'text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+              }`}
+            >
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Mindmap</span>
+            </button>
+          )}
+
           {activeFile && (
             <>
               <div
@@ -313,7 +331,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               <button
                 type="button"
                 onClick={onSaveNow}
-                title="Save note (Ctrl+S)"
+                title={isFlowchartActive ? 'Save flowchart (Ctrl+S)' : 'Save note (Ctrl+S)'}
                 className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isDirty
                     ? 'bg-[#0067C0]/10 dark:bg-[#60CDFF]/15 text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/18 dark:hover:bg-[#60CDFF]/22'
@@ -327,18 +345,21 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               <button
                 type="button"
                 onClick={onDownloadActive}
-                title="Download .md file"
+                title={isFlowchartActive ? 'Download .flow file' : 'Download .md file'}
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Download .md</span>
+                <span className="hidden sm:inline">
+                  {isFlowchartActive ? 'Download .flow' : 'Download .md'}
+                </span>
               </button>
             </>
           )}
         </div>
       </div>
 
-      {/* Row 2: Formatting Command Bar & View Controls */}
+      {/* Row 2: Markdown Formatting Command Bar & View Controls (hidden for .flow files) */}
+      {!isFlowchartActive && (
       <div className="flex items-center justify-between gap-3 px-3 py-1.5 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-0.5 shrink-0">
           <ToolbarButton
@@ -659,21 +680,6 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             <span className="hidden md:inline">Mindmap</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleFlowchart}
-            title={flowchartOpen ? 'Return to Editor' : 'Open Flowchart Canvas'}
-            aria-label="Open Flowchart Canvas"
-            className={`flex items-center gap-1.5 h-8 px-2 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#0067C0] dark:focus-visible:outline-[#60CDFF] cursor-pointer ${
-              flowchartOpen
-                ? 'bg-[#0067C0]/12 dark:bg-[#60CDFF]/18 text-[#0067C0] dark:text-[#60CDFF]'
-                : 'text-[#333333] dark:text-[#DCDCDC] hover:bg-black/[0.055] dark:hover:bg-white/[0.08]'
-            }`}
-          >
-            <Workflow className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden md:inline">Flowchart</span>
-          </button>
-
           <div
             role="group"
             aria-label="Editor layout mode"
@@ -707,6 +713,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

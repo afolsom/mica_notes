@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { SortMode, StorageSource, TreeNode, WorkspaceNode } from '../types/notes';
 import { extractNoteLabels } from '../utils/frontmatterUtils';
+import { isFlowchartFile } from '../utils/localFs';
 
 interface ContextMenuState {
   node: WorkspaceNode;
@@ -36,7 +37,7 @@ interface ContextMenuState {
 }
 
 interface InlineCreationState {
-  type: 'file' | 'folder';
+  type: 'file' | 'flowchart' | 'folder';
   parentId: string | null;
 }
 
@@ -54,7 +55,7 @@ interface FileExplorerSidebarProps {
   onChangeSortMode: (mode: SortMode) => void;
   onSelectFile: (fileId: string) => void;
   onOpenInSplitPane?: (fileId: string) => void;
-  onCreateNode: (type: 'file' | 'folder', parentId: string | null, name: string) => void;
+  onCreateNode: (type: 'file' | 'flowchart' | 'folder', parentId: string | null, name: string) => void;
   onRenameNode: (nodeId: string, newName: string) => void;
   onMoveNode: (sourceId: string, targetFolderId: string | null) => void;
   onOpenMoveDialog: (node: WorkspaceNode) => void;
@@ -76,8 +77,6 @@ interface FileExplorerSidebarProps {
   onManageNodeLabels: (fileId: string) => void;
   mindmapOpen: boolean;
   onToggleMindmap: () => void;
-  flowchartOpen: boolean;
-  onToggleFlowchart: () => void;
 }
 
 export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
@@ -116,8 +115,6 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onManageNodeLabels,
   mindmapOpen,
   onToggleMindmap,
-  flowchartOpen,
-  onToggleFlowchart,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -218,7 +215,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   const totalFiles = useMemo(() => nodes.filter((n) => n.type === 'file').length, [nodes]);
   const totalFolders = useMemo(() => nodes.filter((n) => n.type === 'folder').length, [nodes]);
 
-  const startCreating = (type: 'file' | 'folder', parentId: string | null) => {
+  const startCreating = (type: 'file' | 'flowchart' | 'folder', parentId: string | null) => {
     if (parentId && !expandedFolders.has(parentId)) {
       onToggleFolder(parentId);
     }
@@ -303,6 +300,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
       >
         {creating.type === 'folder' ? (
           <Folder className="w-4 h-4 text-[#D99B26] dark:text-[#F4C152] shrink-0" />
+        ) : creating.type === 'flowchart' ? (
+          <Workflow className="w-4 h-4 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
         ) : (
           <FileText className="w-4 h-4 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
         )}
@@ -311,7 +310,13 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
           type="text"
           value={createValue}
           onChange={(e) => setCreateValue(e.target.value)}
-          placeholder={creating.type === 'folder' ? 'Folder name' : 'Note name.md'}
+          placeholder={
+            creating.type === 'folder'
+              ? 'Folder name'
+              : creating.type === 'flowchart'
+              ? 'Flowchart name.flow'
+              : 'Note name.md'
+          }
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -400,6 +405,16 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
               ) : (
                 <Folder className="w-4 h-4 text-[#D99B26] dark:text-[#F4C152] shrink-0" />
               )
+            ) : isFlowchartFile(node.name) ? (
+              <Workflow
+                className={`w-4 h-4 shrink-0 ${
+                  isActive
+                    ? 'text-[#0067C0] dark:text-[#60CDFF]'
+                    : visiblePaneFileIds?.has(node.id)
+                    ? 'text-[#0067C0]/75 dark:text-[#60CDFF]/80'
+                    : 'text-[#0067C0]/75 dark:text-[#60CDFF]/75'
+                }`}
+              />
             ) : (
               <FileText
                 className={`w-4 h-4 shrink-0 ${
@@ -492,7 +507,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".md,.markdown,.txt"
+        accept=".md,.markdown,.txt,.flow,.flow.json"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -541,30 +556,39 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
 
         {/* Explorer Actions Bar */}
         <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-0.5 min-w-0">
             <button
               type="button"
               onClick={() => startCreating('file', null)}
               title="New Markdown Note"
               aria-label="New Markdown Note"
-              className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] font-medium text-[#333333] dark:text-[#E2E2E2] hover:bg-black/[0.055] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
+              className="flex items-center gap-1 h-7 px-1.5 rounded-md text-[12px] font-medium text-[#333333] dark:text-[#E2E2E2] hover:bg-black/[0.055] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FilePlus2 className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
-              <span>Note</span>
+              <span>+ Note</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => startCreating('flowchart', null)}
+              title="New Flowchart (.flow)"
+              aria-label="New Flowchart"
+              className="flex items-center gap-1 h-7 px-1.5 rounded-md text-[12px] font-medium text-[#333333] dark:text-[#E2E2E2] hover:bg-black/[0.055] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Workflow className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
+              <span>+ Flow</span>
             </button>
             <button
               type="button"
               onClick={() => startCreating('folder', null)}
               title="New Folder"
               aria-label="New Folder"
-              className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] font-medium text-[#333333] dark:text-[#E2E2E2] hover:bg-black/[0.055] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
+              className="flex items-center justify-center w-7 h-7 rounded-md text-[#333333] dark:text-[#E2E2E2] hover:bg-black/[0.055] dark:hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5 text-[#D99B26] dark:text-[#F4C152]" />
-              <span>Folder</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5 relative" ref={importMenuRef}>
+          <div className="flex items-center gap-0.5 relative shrink-0" ref={importMenuRef}>
             <button
               type="button"
               onClick={onToggleMindmap}
@@ -577,20 +601,6 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
               }`}
             >
               <Share2 className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleFlowchart}
-              title={flowchartOpen ? 'Close Flowchart' : 'Open Flowchart Canvas'}
-              aria-label="Toggle Flowchart Canvas"
-              className={`flex items-center justify-center w-7 h-7 rounded-md transition-colors cursor-pointer ${
-                flowchartOpen
-                  ? 'bg-[#0067C0]/12 dark:bg-[#60CDFF]/18 text-[#0067C0] dark:text-[#60CDFF]'
-                  : 'text-[#5C5C5C] dark:text-[#B4B4B4] hover:bg-black/[0.055] dark:hover:bg-white/[0.08]'
-              }`}
-            >
-              <Workflow className="w-3.5 h-3.5" />
             </button>
 
             <button
@@ -621,7 +631,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             </button>
 
             {showImportMenu && (
-              <div className="absolute right-0 top-8 w-48 py-1 rounded-lg bg-white dark:bg-[#2C2C2E] border border-black/[0.1] dark:border-white/[0.1] shadow-lg z-40">
+              <div className="absolute right-0 top-8 w-52 py-1 rounded-lg bg-white dark:bg-[#2C2C2E] border border-black/[0.1] dark:border-white/[0.1] shadow-lg z-40">
                 <button
                   type="button"
                   onClick={() => {
@@ -631,7 +641,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                   className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[12.5px] text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
                 >
                   <FileText className="w-3.5 h-3.5 text-[#5C5C5C] dark:text-[#A8A8A8]" />
-                  <span>Import .md Files</span>
+                  <span>Import .md / .flow Files</span>
                 </button>
                 <button
                   type="button"
@@ -862,6 +872,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                       <div className="flex items-center gap-2 w-full">
                         {node.type === 'folder' ? (
                           <Folder className="w-3.5 h-3.5 text-[#D99B26] dark:text-[#F4C152] shrink-0" />
+                        ) : isFlowchartFile(node.name) ? (
+                          <Workflow className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
                         ) : (
                           <FileText className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
                         )}
@@ -988,7 +1000,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
       <div className="px-3 py-2.5 border-t border-black/[0.06] dark:border-white/[0.06] text-[11.5px] text-[#6B6B6B] dark:text-[#9A9A9A] space-y-1.5">
         <div className="flex items-center justify-between tabular-nums">
           <span>
-            {totalFiles} {totalFiles === 1 ? 'note' : 'notes'} · {totalFolders}{' '}
+            {totalFiles} {totalFiles === 1 ? 'file' : 'files'} · {totalFolders}{' '}
             {totalFolders === 1 ? 'folder' : 'folders'}
           </span>
           {storageSource === 'disk' || storageSource === 'electron' ? (
@@ -1043,6 +1055,18 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
               >
                 <FilePlus2 className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
                 <span>New Note Inside</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = contextMenu.node.id;
+                  setContextMenu(null);
+                  startCreating('flowchart', id);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+              >
+                <Workflow className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF]" />
+                <span>New Flowchart Inside</span>
               </button>
               <button
                 type="button"
@@ -1121,18 +1145,20 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const id = contextMenu.node.id;
-                  setContextMenu(null);
-                  onManageNodeLabels(id);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-              >
-                <Tag className="w-3.5 h-3.5 text-[#5C5C5C] dark:text-[#A8A8A8]" />
-                <span>Add / Edit Labels</span>
-              </button>
+              {!isFlowchartFile(contextMenu.node.name) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = contextMenu.node.id;
+                    setContextMenu(null);
+                    onManageNodeLabels(id);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                >
+                  <Tag className="w-3.5 h-3.5 text-[#5C5C5C] dark:text-[#A8A8A8]" />
+                  <span>Add / Edit Labels</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1157,7 +1183,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                 className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
               >
                 <Download className="w-3.5 h-3.5 text-[#5C5C5C] dark:text-[#A8A8A8]" />
-                <span>Download .md</span>
+                <span>{isFlowchartFile(contextMenu.node.name) ? 'Download .flow' : 'Download .md'}</span>
               </button>
             </>
           )}

@@ -7,9 +7,11 @@ import {
   FlowchartShapeType,
 } from '../types/flowchart';
 import { WorkspaceNode } from '../types/notes';
+import { isFlowchartFile, stripFlowchartExtension } from './localFs';
 
 export const FLOWCHART_STORAGE_KEY = 'mica_notes_flowcharts_v1';
 export const ACTIVE_FLOWCHART_KEY = 'mica_notes_active_flowchart_v1';
+export const FLOWCHART_FILE_VERSION = 1;
 
 export type CardinalSide = 'top' | 'right' | 'bottom' | 'left';
 
@@ -415,7 +417,7 @@ export function createEmptyFlowchart(name = 'Untitled Flowchart'): FlowchartDocu
 }
 
 export function createSampleFlowchart(workspaceNodes: WorkspaceNode[]): FlowchartDocument {
-  const files = workspaceNodes.filter((n) => n.type === 'file');
+  const files = workspaceNodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name));
   const welcomeNote = files.find((f) => f.id === 'Welcome.md') ?? files[0] ?? null;
   const planNote = files.find((f) => f.id.includes('Release Plan')) ?? files[1] ?? null;
   const archNote = files.find((f) => f.id.includes('Architecture')) ?? files[2] ?? null;
@@ -536,6 +538,143 @@ export function saveFlowcharts(documents: FlowchartDocument[], activeId: string)
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function serializeFlowchartContent(doc: FlowchartDocument): string {
+  const payload = {
+    version: FLOWCHART_FILE_VERSION,
+    name: doc.name,
+    nodes: doc.nodes,
+    edges: doc.edges,
+    updatedAt: doc.updatedAt || Date.now(),
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+export function parseFlowchartContent(
+  rawContent: string | undefined,
+  fileId: string,
+  fileName: string
+): FlowchartDocument {
+  const displayName = stripFlowchartExtension(fileName) || 'Untitled Flowchart';
+  if (!rawContent || !rawContent.trim()) {
+    return {
+      id: fileId,
+      name: displayName,
+      nodes: [],
+      edges: [],
+      updatedAt: Date.now(),
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(rawContent) as Partial<FlowchartDocument> | null;
+    if (parsed && typeof parsed === 'object') {
+      const validNodes: FlowchartNode[] = Array.isArray(parsed.nodes)
+        ? parsed.nodes.filter(
+            (n): n is FlowchartNode =>
+              Boolean(n) &&
+              typeof n === 'object' &&
+              typeof n.id === 'string' &&
+              typeof n.x === 'number' &&
+              typeof n.y === 'number' &&
+              typeof n.width === 'number' &&
+              typeof n.height === 'number'
+          )
+        : [];
+      const validEdges: FlowchartEdge[] = Array.isArray(parsed.edges)
+        ? parsed.edges.filter(
+            (e): e is FlowchartEdge =>
+              Boolean(e) &&
+              typeof e === 'object' &&
+              typeof e.id === 'string' &&
+              typeof e.fromNodeId === 'string' &&
+              typeof e.toNodeId === 'string'
+          )
+        : [];
+
+      return {
+        id: fileId,
+        name: displayName,
+        nodes: validNodes,
+        edges: validEdges,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+      };
+    }
+  } catch {
+    // Gracefully fall back to an empty diagram if file JSON is malformed
+  }
+
+  return {
+    id: fileId,
+    name: displayName,
+    nodes: [],
+    edges: [],
+    updatedAt: Date.now(),
+  };
+}
+
+export function readLegacyFlowcharts(): FlowchartDocument[] {
+  try {
+    const raw = localStorage.getItem(FLOWCHART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as FlowchartDocument[];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.filter(
+        (d) =>
+          Boolean(d) &&
+          typeof d === 'object' &&
+          typeof d.name === 'string' &&
+          Array.isArray(d.nodes) &&
+          Array.isArray(d.edges)
+      );
+    }
+  } catch {
+    // Ignore corrupted legacy cache
+  }
+  return [];
+}
+
+export function rewriteFlowchartFileContentLinkedNoteIds(
+  rawContent: string,
+  fileId: string,
+  fileName: string,
+  oldId: string,
+  newId: string,
+  isFolder: boolean
+): { content: string; changed: boolean } {
+  const doc = parseFlowchartContent(rawContent, fileId, fileName);
+  const oldPrefix = `${oldId}/`;
+  let docChanged = false;
+
+  const nextNodes = doc.nodes.map((node) => {
+    if (!node.linkedNoteId) return node;
+    if (node.linkedNoteId === oldId) {
+      docChanged = true;
+      return { ...node, linkedNoteId: newId };
+    }
+    if (isFolder && node.linkedNoteId.startsWith(oldPrefix)) {
+      docChanged = true;
+      return {
+        ...node,
+        linkedNoteId: newId + node.linkedNoteId.slice(oldId.length),
+      };
+    }
+    return node;
+  });
+
+  if (!docChanged) {
+    return { content: rawContent, changed: false };
+  }
+
+  return {
+    content: serializeFlowchartContent({
+      ...doc,
+      nodes: nextNodes,
+      updatedAt: Date.now(),
+    }),
+    changed: true,
+  };
 }
 
 export function rewriteFlowchartLinkedNoteIds(

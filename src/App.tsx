@@ -9,12 +9,8 @@ import { NoteLabelsBar } from './components/NoteLabelsBar';
 import type { NoteLinkInsertPayload } from './components/NoteLinkDialog';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { TitleTabBar } from './components/TitleTabBar';
-import { FlowchartDocument } from './types/flowchart';
 import { AnchorRectLike, DatePickerPopover } from './components/DatePickerPopover';
 
-const FlowchartView = lazy(() =>
-  import('./components/FlowchartView').then((m) => ({ default: m.FlowchartView }))
-);
 const MindmapView = lazy(() =>
   import('./components/MindmapView').then((m) => ({ default: m.MindmapView }))
 );
@@ -60,9 +56,11 @@ import {
   createFolderOnDisk,
   deleteEntryOnDisk,
   downloadSingleFile,
+  ensureFlowchartExtension,
   ensureMarkdownExtension,
   exportWorkspaceZip,
   getBaseName,
+  isFlowchartFile,
   joinPath,
   loadLastDirectoryHandle,
   moveFileOnDisk,
@@ -73,6 +71,8 @@ import {
   requestDirectoryPermission,
   sanitizeName,
   saveLastDirectoryHandle,
+  splitFileNameAndExt,
+  stripFlowchartExtension,
   writeFileToDisk,
 } from './utils/localFs';
 import {
@@ -91,9 +91,11 @@ import {
 } from './utils/templateUtils';
 import {
   createEmptyFlowchart,
-  loadFlowcharts,
-  rewriteFlowchartLinkedNoteIds,
-  saveFlowcharts,
+  createSampleFlowchart,
+  parseFlowchartContent,
+  readLegacyFlowcharts,
+  rewriteFlowchartFileContentLinkedNoteIds,
+  serializeFlowchartContent,
 } from './utils/flowchartUtils';
 import { looksLikeUrl } from './utils/urlUtils';
 import {
@@ -215,18 +217,56 @@ interface HistoryEntry {
 }
 
 function loadInitialNodes(): WorkspaceNode[] {
+  let baseNodes: WorkspaceNode[] | null = null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY_NODES);
     if (raw) {
       const parsed = JSON.parse(raw) as WorkspaceNode[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        baseNodes = parsed;
       }
     }
   } catch {
     // Fallback to starter workspace
   }
-  return DEFAULT_WORKSPACE_NODES;
+
+  const isFreshStarter = baseNodes === null;
+  const result: WorkspaceNode[] = baseNodes ? [...baseNodes] : [...DEFAULT_WORKSPACE_NODES];
+
+  // One-time seamless migration of legacy localStorage flowcharts into root .flow files
+  const hasAnyFlowFile = result.some((n) => n.type === 'file' && isFlowchartFile(n.name));
+  if (!hasAnyFlowFile) {
+    const existingIds = new Set(result.map((n) => n.id.toLowerCase()));
+    const legacyDocs = readLegacyFlowcharts();
+    const docsToSeed =
+      legacyDocs.length > 0
+        ? legacyDocs
+        : isFreshStarter
+        ? [createSampleFlowchart(result)]
+        : [];
+
+    for (const doc of docsToSeed) {
+      const baseName = ensureFlowchartExtension(doc.name || 'Project Workflow');
+      let candidate = baseName;
+      let counter = 2;
+      while (existingIds.has(candidate.toLowerCase())) {
+        const { stem, ext } = splitFileNameAndExt(baseName);
+        candidate = `${stem} (${counter})${ext}`;
+        counter += 1;
+      }
+      existingIds.add(candidate.toLowerCase());
+      result.push({
+        id: candidate,
+        name: candidate,
+        type: 'file',
+        parentId: null,
+        content: serializeFlowchartContent({ ...doc, id: candidate, name: stripFlowchartExtension(candidate) }),
+        updatedAt: doc.updatedAt || Date.now(),
+      });
+    }
+  }
+
+  return result;
 }
 
 function loadInitialPrefs() {
@@ -340,14 +380,6 @@ export default function App() {
   const [activeLabelFilter, setActiveLabelFilter] = useState<string | null>(null);
   const [mindmapOpen, setMindmapOpen] = useState<boolean>(false);
   const [mindmapSelectedLabels, setMindmapSelectedLabels] = useState<string[]>([]);
-  const [flowchartOpen, setFlowchartOpen] = useState<boolean>(false);
-  const initialFlowchartState = useMemo(() => loadFlowcharts(nodes), []);
-  const [flowchartDocs, setFlowchartDocs] = useState<FlowchartDocument[]>(
-    initialFlowchartState.documents
-  );
-  const [activeFlowchartId, setActiveFlowchartId] = useState<string>(
-    initialFlowchartState.activeId
-  );
   const [labelFocusTick, setLabelFocusTick] = useState<number>(0);
   const [notice, setNotice] = useState<ToastNotice | null>(null);
 
@@ -412,27 +444,19 @@ export default function App() {
     backlinksOpen,
   ]);
 
-  // Refs and debounced persistence for browser-backed workspace & flowcharts
+  // Refs and debounced persistence for browser-backed workspace (notes + .flow files)
   const pendingPersistRef = useRef<{
     nodes: WorkspaceNode[];
     storageSource: StorageSource;
-    flowchartDocs: FlowchartDocument[];
-    activeFlowchartId: string;
     nodesDirty: boolean;
-    flowchartsDirty: boolean;
   }>({
     nodes,
     storageSource,
-    flowchartDocs,
-    activeFlowchartId,
     nodesDirty: false,
-    flowchartsDirty: false,
   });
 
   pendingPersistRef.current.nodes = nodes;
   pendingPersistRef.current.storageSource = storageSource;
-  pendingPersistRef.current.flowchartDocs = flowchartDocs;
-  pendingPersistRef.current.activeFlowchartId = activeFlowchartId;
 
   const flushLocalPersistence = useCallback(() => {
     const state = pendingPersistRef.current;
@@ -444,13 +468,9 @@ export default function App() {
         // ignore storage quota errors
       }
     }
-    if (state.flowchartsDirty) {
-      saveFlowcharts(state.flowchartDocs, state.activeFlowchartId);
-      state.flowchartsDirty = false;
-    }
   }, []);
 
-  // Debounce browser workspace serialization to keep typing silky smooth
+  // Debounce browser workspace serialization to keep typing and flowchart dragging silky smooth
   const hasMountedNodesRef = useRef(false);
   useEffect(() => {
     if (!hasMountedNodesRef.current) {
@@ -464,20 +484,6 @@ export default function App() {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [nodes, storageSource, flushLocalPersistence]);
-
-  // Debounce flowchart persistence to keep 60fps shape dragging responsive
-  const hasMountedFlowchartsRef = useRef(false);
-  useEffect(() => {
-    if (!hasMountedFlowchartsRef.current) {
-      hasMountedFlowchartsRef.current = true;
-      return;
-    }
-    pendingPersistRef.current.flowchartsDirty = true;
-    const timer = window.setTimeout(() => {
-      flushLocalPersistence();
-    }, 400);
-    return () => window.clearTimeout(timer);
-  }, [flowchartDocs, activeFlowchartId, flushLocalPersistence]);
 
   // Flush any pending debounced saves when closing or backgrounding the app
   useEffect(() => {
@@ -564,18 +570,32 @@ export default function App() {
     return found && found.type === 'file' ? found : null;
   }, [activeFileId, nodesMap]);
 
+  const isActiveFileFlowchart = Boolean(activeFile && isFlowchartFile(activeFile.name));
+
+  const activeFlowchartStats = useMemo(() => {
+    if (!activeFile || !isFlowchartFile(activeFile.name)) return null;
+    const doc = parseFlowchartContent(activeFile.content, activeFile.id, activeFile.name);
+    return { shapes: doc.nodes.length, arrows: doc.edges.length };
+  }, [activeFile]);
+
   const docStats = useMemo(
-    () => computeDocumentStats(activeFile?.content ?? '', cursorPos),
-    [activeFile?.content, cursorPos]
+    () =>
+      isActiveFileFlowchart
+        ? { line: 1, col: 1, words: 0, chars: 0, readingMinutes: 0 }
+        : computeDocumentStats(activeFile?.content ?? '', cursorPos),
+    [activeFile?.content, cursorPos, isActiveFileFlowchart]
   );
 
   const activeFileLabels = useMemo(
-    () => (activeFile ? extractNoteLabels(activeFile.content ?? '') : []),
+    () =>
+      activeFile && !isFlowchartFile(activeFile.name)
+        ? extractNoteLabels(activeFile.content ?? '')
+        : [],
     [activeFile]
   );
 
   const activeFileBacklinksCount = useMemo(() => {
-    if (!activeFile) return 0;
+    if (!activeFile || isFlowchartFile(activeFile.name)) return 0;
     return computeBacklinks(activeFile, nodes).reduce(
       (sum, entry) => sum + entry.occurrences.length,
       0
@@ -585,7 +605,7 @@ export default function App() {
   const allWorkspaceLabels = useMemo(() => {
     const seen = new Map<string, string>();
     for (const node of nodes) {
-      if (node.type !== 'file') continue;
+      if (node.type !== 'file' || isFlowchartFile(node.name)) continue;
       for (const label of extractNoteLabels(node.content ?? '')) {
         const key = label.toLowerCase();
         if (!seen.has(key)) {
@@ -628,7 +648,6 @@ export default function App() {
     setActivePaneIndex(paneIndex);
     setCursorPos(0);
     setMindmapOpen(false);
-    setFlowchartOpen(false);
     if (fileId) {
       setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
     }
@@ -641,6 +660,27 @@ export default function App() {
     [openFileInPane]
   );
 
+  const handleOpenNoteFromFlowchart = useCallback(
+    (fileId: string, sourcePaneIndex: number) => {
+      if (paneLayout === 'single') {
+        openFileInPane(0, fileId);
+        return;
+      }
+      const count = getPaneCount(paneLayout);
+      const alreadyOpenIdx = paneFileIds.slice(0, count).indexOf(fileId);
+      if (alreadyOpenIdx !== -1) {
+        setActivePaneIndex(alreadyOpenIdx);
+        setCursorPos(0);
+        return;
+      }
+      // Open in an adjacent pane so the flowchart stays visible side-by-side
+      const emptyIdx = paneFileIds.slice(0, count).findIndex((id, i) => i !== sourcePaneIndex && id === null);
+      const targetIdx = emptyIdx !== -1 ? emptyIdx : (sourcePaneIndex + 1) % count;
+      openFileInPane(targetIdx, fileId);
+    },
+    [paneLayout, paneFileIds, openFileInPane]
+  );
+
   const handleFocusPane = useCallback((paneIndex: number) => {
     setActivePaneIndex(paneIndex);
     setCursorPos(0);
@@ -650,7 +690,6 @@ export default function App() {
     (nextLayout: PaneLayout) => {
       const nextCount = getPaneCount(nextLayout);
       setMindmapOpen(false);
-      setFlowchartOpen(false);
 
       if (nextLayout === 'single') {
         setPaneFileIds((prev) => {
@@ -736,7 +775,6 @@ export default function App() {
   const handleOpenInSplitPane = useCallback(
     (fileId: string) => {
       setMindmapOpen(false);
-      setFlowchartOpen(false);
       setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
 
       if (paneLayout === 'single') {
@@ -787,7 +825,6 @@ export default function App() {
     setMindmapOpen((prev) => {
       const next = !prev;
       if (next) {
-        setFlowchartOpen(false);
         if (activeLabelFilter && mindmapSelectedLabels.length === 0) {
           setMindmapSelectedLabels([activeLabelFilter]);
         }
@@ -795,16 +832,6 @@ export default function App() {
       return next;
     });
   }, [activeLabelFilter, mindmapSelectedLabels.length]);
-
-  const handleToggleFlowchart = useCallback(() => {
-    setFlowchartOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setMindmapOpen(false);
-      }
-      return next;
-    });
-  }, []);
 
   const closeTab = useCallback((fileId: string) => {
     setOpenTabIds((prev) => {
@@ -985,6 +1012,18 @@ export default function App() {
     flushSaveFile(activeFile.id, activeFile.content ?? '');
     showNotice(`Saved ${activeFile.name}`, 'success');
   }, [activeFile, flushSaveFile, showNotice]);
+
+  useEffect(() => {
+    const onSaveKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveNow();
+      }
+    };
+    window.addEventListener('keydown', onSaveKey);
+    return () => window.removeEventListener('keydown', onSaveKey);
+  }, [handleSaveNow]);
 
   // Update any file content + push Undo history + per-file debounced disk save
   const updateFileContent = useCallback(
@@ -1523,19 +1562,22 @@ export default function App() {
 
   // Generate unique name in target folder
   const getUniquePath = useCallback(
-    (parentId: string | null, desiredName: string, type: 'file' | 'folder') => {
+    (parentId: string | null, desiredName: string, type: 'file' | 'flowchart' | 'folder') => {
       const normalized =
-        type === 'file' ? ensureMarkdownExtension(desiredName) : sanitizeName(desiredName) || 'New Folder';
+        type === 'file'
+          ? ensureMarkdownExtension(desiredName)
+          : type === 'flowchart'
+          ? ensureFlowchartExtension(desiredName)
+          : sanitizeName(desiredName) || 'New Folder';
       const existingIds = new Set(nodes.map((n) => n.id.toLowerCase()));
 
       let candidate = normalized;
       let counter = 2;
       while (existingIds.has(joinPath(parentId, candidate).toLowerCase())) {
-        if (type === 'file') {
-          const dotIdx = normalized.lastIndexOf('.');
-          const stem = dotIdx > 0 ? normalized.slice(0, dotIdx) : normalized;
-          const ext = dotIdx > 0 ? normalized.slice(dotIdx) : '.md';
-          candidate = `${stem} (${counter})${ext}`;
+        if (type === 'file' || type === 'flowchart') {
+          const { stem, ext } = splitFileNameAndExt(normalized);
+          const fallbackExt = type === 'flowchart' ? '.flow' : '.md';
+          candidate = `${stem} (${counter})${ext || fallbackExt}`;
         } else {
           candidate = `${normalized} (${counter})`;
         }
@@ -1549,25 +1591,33 @@ export default function App() {
 
   const handleCreateNode = useCallback(
     async (
-      type: 'file' | 'folder',
+      type: 'file' | 'flowchart' | 'folder',
       parentId: string | null,
       rawName: string,
       targetPaneIndex?: number
     ) => {
       const { name, id } = getUniquePath(parentId, rawName, type);
-      const starterTitle = name.replace(/\.(md|markdown|txt)$/i, '');
-      const initialContent = type === 'file' ? `# ${starterTitle}\n\n` : undefined;
+      const isFolder = type === 'folder';
+      const isFlowchart = type === 'flowchart';
+      const initialContent = isFolder
+        ? undefined
+        : isFlowchart
+        ? serializeFlowchartContent({
+            ...createEmptyFlowchart(stripFlowchartExtension(name)),
+            id,
+          })
+        : `# ${name.replace(/\.(md|markdown|txt)$/i, '')}\n\n`;
 
       if (storageSource === 'electron' && window.micaDesktop) {
         try {
-          if (type === 'folder') {
+          if (isFolder) {
             await window.micaDesktop.createFolder(id);
           } else {
             await window.micaDesktop.writeFile(id, initialContent ?? '');
           }
         } catch (err) {
           showNotice(
-            `Could not create ${type} on disk`,
+            `Could not create ${isFolder ? 'folder' : isFlowchart ? 'flowchart' : 'note'} on disk`,
             'error',
             err instanceof Error ? err.message : undefined
           );
@@ -1575,14 +1625,14 @@ export default function App() {
         }
       } else if (storageSource === 'disk' && diskRootHandle) {
         try {
-          if (type === 'folder') {
+          if (isFolder) {
             await createFolderOnDisk(diskRootHandle, id);
           } else {
             await writeFileToDisk(diskRootHandle, id, initialContent ?? '');
           }
         } catch (err) {
           showNotice(
-            `Could not create ${type} on disk`,
+            `Could not create ${isFolder ? 'folder' : isFlowchart ? 'flowchart' : 'note'} on disk`,
             'error',
             err instanceof Error ? err.message : undefined
           );
@@ -1593,7 +1643,7 @@ export default function App() {
       const newNode: WorkspaceNode = {
         id,
         name,
-        type,
+        type: isFolder ? 'folder' : 'file',
         parentId,
         content: initialContent,
         updatedAt: Date.now(),
@@ -1605,10 +1655,12 @@ export default function App() {
         setExpandedFolders((prev) => new Set(prev).add(parentId));
       }
 
-      if (type === 'file') {
+      if (!isFolder) {
         const destPane = targetPaneIndex ?? activePaneIndexRef.current;
         openFileInPane(destPane, id);
-        window.requestAnimationFrame(() => paneEditorRefs[destPane]?.current?.focus());
+        if (!isFlowchart) {
+          window.requestAnimationFrame(() => paneEditorRefs[destPane]?.current?.focus());
+        }
       } else {
         setExpandedFolders((prev) => new Set(prev).add(id));
       }
@@ -1630,6 +1682,19 @@ export default function App() {
           ? currentPaneFile.parentId
           : activeFile?.parentId ?? null;
       handleCreateNode('file', parentId, 'Untitled Note.md', paneIndex);
+    },
+    [paneFileIds, nodesMap, activeFile, handleCreateNode]
+  );
+
+  const handleCreateFlowchartInPane = useCallback(
+    (paneIndex: number) => {
+      const currentPaneFileId = paneFileIds[paneIndex];
+      const currentPaneFile = currentPaneFileId ? nodesMap.get(currentPaneFileId) : null;
+      const parentId =
+        currentPaneFile && currentPaneFile.type === 'file'
+          ? currentPaneFile.parentId
+          : activeFile?.parentId ?? null;
+      handleCreateNode('flowchart', parentId, 'Untitled Flowchart.flow', paneIndex);
     },
     [paneFileIds, nodesMap, activeFile, handleCreateNode]
   );
@@ -1689,48 +1754,11 @@ export default function App() {
         'success',
         'Linked to flowchart shape.',
         'Open Note',
-        () => openFile(id)
+        () => handleOpenNoteFromFlowchart(id, activePaneIndexRef.current)
       );
       return newNode;
     },
-    [getUniquePath, storageSource, diskRootHandle, openFile, showNotice]
-  );
-
-  const handleUpdateFlowchartDoc = useCallback((updatedDoc: FlowchartDocument) => {
-    setFlowchartDocs((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
-  }, []);
-
-  const handleCreateFlowchartDoc = useCallback(
-    (name?: string) => {
-      const docName =
-        name?.trim() || `Flowchart ${flowchartDocs.length + 1}`;
-      const newDoc = createEmptyFlowchart(docName);
-      setFlowchartDocs((prev) => [...prev, newDoc]);
-      setActiveFlowchartId(newDoc.id);
-    },
-    [flowchartDocs.length]
-  );
-
-  const handleRenameFlowchartDoc = useCallback((docId: string, newName: string) => {
-    const clean = newName.trim();
-    if (!clean) return;
-    setFlowchartDocs((prev) =>
-      prev.map((d) => (d.id === docId ? { ...d, name: clean, updatedAt: Date.now() } : d))
-    );
-  }, []);
-
-  const handleDeleteFlowchartDoc = useCallback(
-    (docId: string) => {
-      setFlowchartDocs((prev) => {
-        if (prev.length <= 1) return prev;
-        const filtered = prev.filter((d) => d.id !== docId);
-        if (activeFlowchartId === docId && filtered[0]) {
-          setActiveFlowchartId(filtered[0].id);
-        }
-        return filtered;
-      });
-    },
-    [activeFlowchartId]
+    [getUniquePath, storageSource, diskRootHandle, handleOpenNoteFromFlowchart, showNotice]
   );
 
   const handleOpenWikiLink = useCallback(
@@ -1870,9 +1898,12 @@ export default function App() {
       const target = nodesMap.get(nodeId);
       if (!target) return;
 
+      const targetIsFlowchart = target.type === 'file' && isFlowchartFile(target.name);
       const cleanName =
         target.type === 'file'
-          ? ensureMarkdownExtension(rawNewName)
+          ? targetIsFlowchart
+            ? ensureFlowchartExtension(rawNewName)
+            : ensureMarkdownExtension(rawNewName)
           : sanitizeName(rawNewName) || target.name;
       if (cleanName === target.name) return;
 
@@ -1913,39 +1944,59 @@ export default function App() {
       const oldPrefix = `${nodeId}/`;
       const updatedLinkFiles: Array<{ id: string; content: string }> = [];
 
-      setNodes((prev) =>
-        prev.map((n) => {
-          if (n.id === nodeId) {
-            return { ...n, id: newId, name: cleanName, updatedAt: Date.now() };
-          }
-          if (target.type === 'folder' && n.id.startsWith(oldPrefix)) {
-            const updatedId = newId + n.id.slice(nodeId.length);
-            const updatedParent =
-              n.parentId === nodeId
-                ? newId
-                : n.parentId && n.parentId.startsWith(oldPrefix)
-                ? newId + n.parentId.slice(nodeId.length)
-                : n.parentId;
-            return { ...n, id: updatedId, parentId: updatedParent };
-          }
-          if (target.type === 'file' && n.type === 'file' && n.id !== nodeId) {
-            const currentText = n.content ?? '';
+      const nextNodes = nodes.map((n) => {
+        if (n.id === nodeId) {
+          return { ...n, id: newId, name: cleanName, updatedAt: Date.now() };
+        }
+        let updatedNode = n;
+        if (target.type === 'folder' && n.id.startsWith(oldPrefix)) {
+          const updatedId = newId + n.id.slice(nodeId.length);
+          const updatedParent =
+            n.parentId === nodeId
+              ? newId
+              : n.parentId && n.parentId.startsWith(oldPrefix)
+              ? newId + n.parentId.slice(nodeId.length)
+              : n.parentId;
+          updatedNode = { ...n, id: updatedId, parentId: updatedParent };
+        }
+
+        if (updatedNode.type === 'file' && updatedNode.id !== newId) {
+          if (isFlowchartFile(updatedNode.name)) {
+            if (!targetIsFlowchart) {
+              const { content: rewrittenFlow, changed } =
+                rewriteFlowchartFileContentLinkedNoteIds(
+                  updatedNode.content ?? '',
+                  updatedNode.id,
+                  updatedNode.name,
+                  nodeId,
+                  newId,
+                  target.type === 'folder'
+                );
+              if (changed) {
+                updatedLinkFiles.push({ id: updatedNode.id, content: rewrittenFlow });
+                return { ...updatedNode, content: rewrittenFlow, updatedAt: Date.now() };
+              }
+            }
+          } else if (target.type === 'file' && !targetIsFlowchart) {
+            const currentText = updatedNode.content ?? '';
             const rewritten = rewriteWikiLinksForRename(
               currentText,
               target,
               cleanName,
               newId,
-              prev,
-              n.parentId
+              nodes,
+              updatedNode.parentId
             );
             if (rewritten !== currentText) {
-              updatedLinkFiles.push({ id: n.id, content: rewritten });
-              return { ...n, content: rewritten, updatedAt: Date.now() };
+              updatedLinkFiles.push({ id: updatedNode.id, content: rewritten });
+              return { ...updatedNode, content: rewritten, updatedAt: Date.now() };
             }
           }
-          return n;
-        })
-      );
+        }
+        return updatedNode;
+      });
+
+      setNodes(nextNodes);
 
       for (const file of updatedLinkFiles) {
         await flushSaveFile(file.id, file.content);
@@ -1984,10 +2035,6 @@ export default function App() {
           return next;
         });
       }
-
-      setFlowchartDocs((prev) =>
-        rewriteFlowchartLinkedNoteIds(prev, nodeId, newId, target.type === 'folder')
-      );
     },
     [nodesMap, nodes, storageSource, diskRootHandle, flushSaveFile, showNotice]
   );
@@ -2037,24 +2084,52 @@ export default function App() {
       }
 
       const oldPrefix = `${sourceId}/`;
-      setNodes((prev) =>
-        prev.map((n) => {
-          if (n.id === sourceId) {
-            return { ...n, id: newId, parentId: targetFolderId, updatedAt: Date.now() };
+      const sourceIsFlowchart = source.type === 'file' && isFlowchartFile(source.name);
+      const updatedFlowFiles: Array<{ id: string; content: string }> = [];
+
+      const nextNodes = nodes.map((n) => {
+        if (n.id === sourceId) {
+          return { ...n, id: newId, parentId: targetFolderId, updatedAt: Date.now() };
+        }
+        let updatedNode = n;
+        if (source.type === 'folder' && n.id.startsWith(oldPrefix)) {
+          const updatedId = newId + n.id.slice(sourceId.length);
+          const updatedParent =
+            n.parentId === sourceId
+              ? newId
+              : n.parentId && n.parentId.startsWith(oldPrefix)
+              ? newId + n.parentId.slice(sourceId.length)
+              : n.parentId;
+          updatedNode = { ...n, id: updatedId, parentId: updatedParent };
+        }
+
+        if (
+          !sourceIsFlowchart &&
+          updatedNode.type === 'file' &&
+          isFlowchartFile(updatedNode.name)
+        ) {
+          const { content: rewrittenFlow, changed } = rewriteFlowchartFileContentLinkedNoteIds(
+            updatedNode.content ?? '',
+            updatedNode.id,
+            updatedNode.name,
+            sourceId,
+            newId,
+            source.type === 'folder'
+          );
+          if (changed) {
+            updatedFlowFiles.push({ id: updatedNode.id, content: rewrittenFlow });
+            return { ...updatedNode, content: rewrittenFlow, updatedAt: Date.now() };
           }
-          if (source.type === 'folder' && n.id.startsWith(oldPrefix)) {
-            const updatedId = newId + n.id.slice(sourceId.length);
-            const updatedParent =
-              n.parentId === sourceId
-                ? newId
-                : n.parentId && n.parentId.startsWith(oldPrefix)
-                ? newId + n.parentId.slice(sourceId.length)
-                : n.parentId;
-            return { ...n, id: updatedId, parentId: updatedParent };
-          }
-          return n;
-        })
-      );
+        }
+
+        return updatedNode;
+      });
+
+      setNodes(nextNodes);
+
+      for (const file of updatedFlowFiles) {
+        await flushSaveFile(file.id, file.content);
+      }
 
       setOpenTabIds((prev) =>
         prev.map((tabId) => {
@@ -2081,14 +2156,10 @@ export default function App() {
         setExpandedFolders((prev) => new Set(prev).add(targetFolderId));
       }
 
-      setFlowchartDocs((prev) =>
-        rewriteFlowchartLinkedNoteIds(prev, sourceId, newId, source.type === 'folder')
-      );
-
       const destLabel = targetFolderId ? getBaseName(targetFolderId) : localFolderName || 'Root';
       showNotice(`Moved "${source.name}" to ${destLabel}`, 'success');
     },
-    [nodesMap, nodes, storageSource, diskRootHandle, localFolderName, showNotice]
+    [nodesMap, nodes, storageSource, diskRootHandle, flushSaveFile, localFolderName, showNotice]
   );
 
   const handleConfirmDelete = useCallback(async () => {
@@ -2159,10 +2230,14 @@ export default function App() {
       const original = nodesMap.get(fileId);
       if (!original || original.type !== 'file') return;
 
-      const dotIdx = original.name.lastIndexOf('.');
-      const stem = dotIdx > 0 ? original.name.slice(0, dotIdx) : original.name;
-      const ext = dotIdx > 0 ? original.name.slice(dotIdx) : '.md';
-      const { name, id } = getUniquePath(original.parentId, `${stem} Copy${ext}`, 'file');
+      const originalIsFlow = isFlowchartFile(original.name);
+      const { stem, ext } = splitFileNameAndExt(original.name);
+      const fallbackExt = originalIsFlow ? '.flow' : '.md';
+      const { name, id } = getUniquePath(
+        original.parentId,
+        `${stem} Copy${ext || fallbackExt}`,
+        originalIsFlow ? 'flowchart' : 'file'
+      );
 
       if (storageSource === 'electron' && window.micaDesktop) {
         try {
@@ -2209,7 +2284,7 @@ export default function App() {
     async (fileList: FileList, label: string) => {
       const parsed = await parseImportedFileList(fileList, null);
       if (parsed.length === 0) {
-        showNotice('No Markdown (.md / .txt) files found in selection.', 'warning');
+        showNotice('No Markdown (.md / .txt) or Flowchart (.flow) files found in selection.', 'warning');
         return;
       }
 
@@ -2333,7 +2408,7 @@ export default function App() {
         showNotice(
           `Connected to "${dirHandle.name}"`,
           'success',
-          `Loaded ${fileCount} local Markdown ${fileCount === 1 ? 'file' : 'files'}. Edits save directly to your machine.`
+          `Loaded ${fileCount} local ${fileCount === 1 ? 'file' : 'files'}. Edits save directly to your machine.`
         );
       }
     },
@@ -2763,8 +2838,6 @@ export default function App() {
               onManageNodeLabels={handleManageNodeLabels}
               mindmapOpen={mindmapOpen}
               onToggleMindmap={handleToggleMindmap}
-              flowchartOpen={flowchartOpen}
-              onToggleFlowchart={handleToggleFlowchart}
             />
 
             {/* Sidebar Resize Handle */}
@@ -2785,29 +2858,7 @@ export default function App() {
 
         {/* Active Document, Flowchart, or Mindmap Column */}
         <main className="flex flex-col flex-1 min-w-0 min-h-0">
-          {flowchartOpen ? (
-            <Suspense
-              fallback={
-                <div className="flex-1 flex items-center justify-center bg-white dark:bg-[#272727] text-[13px] text-[#6B6B6B] dark:text-[#9A9A9A]">
-                  Loading flowchart canvas...
-                </div>
-              }
-            >
-              <FlowchartView
-                documents={flowchartDocs}
-                activeDocId={activeFlowchartId}
-                workspaceNodes={nodes}
-                onUpdateDocument={handleUpdateFlowchartDoc}
-                onSelectDocument={setActiveFlowchartId}
-                onCreateDocument={handleCreateFlowchartDoc}
-                onRenameDocument={handleRenameFlowchartDoc}
-                onDeleteDocument={handleDeleteFlowchartDoc}
-                onOpenNote={openFile}
-                onCreateNoteFromShape={handleCreateNoteFromFlowchartShape}
-                onCloseFlowchart={() => setFlowchartOpen(false)}
-              />
-            </Suspense>
-          ) : mindmapOpen ? (
+          {mindmapOpen ? (
             <Suspense
               fallback={
                 <div className="flex-1 flex items-center justify-center bg-white dark:bg-[#272727] text-[13px] text-[#6B6B6B] dark:text-[#9A9A9A]">
@@ -2845,7 +2896,6 @@ export default function App() {
                 backlinksOpen={backlinksOpen}
                 backlinksCount={activeFileBacklinksCount}
                 mindmapOpen={mindmapOpen}
-                flowchartOpen={flowchartOpen}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
                 onFormat={handleFormatAction}
@@ -2855,7 +2905,6 @@ export default function App() {
                 onToggleOutline={() => setOutlineOpen((prev) => !prev)}
                 onToggleBacklinks={() => setBacklinksOpen((prev) => !prev)}
                 onToggleMindmap={handleToggleMindmap}
-                onToggleFlowchart={handleToggleFlowchart}
                 onSaveNow={handleSaveNow}
                 onDownloadActive={() => activeFile && handleDownloadFile(activeFile.id)}
                 onRenameActive={(newName) => activeFile && handleRenameNode(activeFile.id, newName)}
@@ -2866,7 +2915,7 @@ export default function App() {
                 onOpenDatePicker={handleOpenDatePicker}
               />
 
-              {activeFile && (
+              {activeFile && !isActiveFileFlowchart && (
                 <NoteLabelsBar
                   activeFile={activeFile}
                   labels={activeFileLabels}
@@ -2898,6 +2947,7 @@ export default function App() {
                 onFocusPane={handleFocusPane}
                 onSelectPaneFile={openFileInPane}
                 onCreateNoteInPane={handleCreateNoteInPane}
+                onCreateFlowchartInPane={handleCreateFlowchartInPane}
                 onMaximizePane={handleMaximizePane}
                 onClosePane={handleClosePane}
                 onChangeFileContent={(fileId, val) => updateFileContent(fileId, val, true)}
@@ -2915,6 +2965,8 @@ export default function App() {
                 onOpenWikiLink={(paneIndex, target, heading) =>
                   handleOpenWikiLink(target, heading, paneIndex)
                 }
+                onOpenNoteFromFlowchart={handleOpenNoteFromFlowchart}
+                onCreateNoteFromFlowchartShape={handleCreateNoteFromFlowchartShape}
                 onJumpToNoteLine={handleJumpToNoteLine}
                 onLinkUnlinkedMention={handleLinkUnlinkedMention}
               />
@@ -2927,19 +2979,33 @@ export default function App() {
       <footer className="flex items-center justify-between gap-4 h-7 px-3.5 border-t border-black/[0.07] dark:border-white/[0.07] bg-[#F3F3F5] dark:bg-[#1E1E20] text-[11.5px] text-[#5C5C5C] dark:text-[#9E9E9E] select-none shrink-0 tabular-nums">
         <div className="flex items-center gap-2 min-w-0 truncate">
           {activeFile ? (
-            <>
-              <span>
-                Ln {docStats.line}, Col {docStats.col}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{docStats.words} words</span>
-              <span aria-hidden="true">·</span>
-              <span>{docStats.chars} characters</span>
-              <span aria-hidden="true" className="hidden sm:inline">
-                ·
-              </span>
-              <span className="hidden sm:inline">{docStats.readingMinutes} min read</span>
-            </>
+            isActiveFileFlowchart && activeFlowchartStats ? (
+              <>
+                <span>
+                  {activeFlowchartStats.shapes}{' '}
+                  {activeFlowchartStats.shapes === 1 ? 'shape' : 'shapes'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {activeFlowchartStats.arrows}{' '}
+                  {activeFlowchartStats.arrows === 1 ? 'arrow' : 'arrows'}
+                </span>
+              </>
+            ) : (
+              <>
+                <span>
+                  Ln {docStats.line}, Col {docStats.col}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{docStats.words} words</span>
+                <span aria-hidden="true">·</span>
+                <span>{docStats.chars} characters</span>
+                <span aria-hidden="true" className="hidden sm:inline">
+                  ·
+                </span>
+                <span className="hidden sm:inline">{docStats.readingMinutes} min read</span>
+              </>
+            )
           ) : (
             <span>Ready</span>
           )}
@@ -2954,7 +3020,7 @@ export default function App() {
           <span aria-hidden="true">·</span>
           <span>UTF-8</span>
           <span aria-hidden="true">·</span>
-          <span>Markdown</span>
+          <span>{isActiveFileFlowchart ? 'Flowchart' : 'Markdown'}</span>
         </div>
       </footer>
 

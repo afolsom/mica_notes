@@ -1,5 +1,6 @@
 import { WorkspaceNode } from '../types/notes';
 import { extractNoteLabels, parseFrontmatter, stripYamlFrontmatter } from './frontmatterUtils';
+import { isFlowchartFile } from './localFs';
 
 export const TEMPLATE_LABEL = 'template';
 
@@ -10,7 +11,7 @@ export function hasTemplateLabel(markdown: string): boolean {
 }
 
 export function isTemplateNote(node: WorkspaceNode): boolean {
-  return node.type === 'file' && hasTemplateLabel(node.content ?? '');
+  return node.type === 'file' && !isFlowchartFile(node.name) && hasTemplateLabel(node.content ?? '');
 }
 
 /**

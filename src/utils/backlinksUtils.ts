@@ -1,5 +1,6 @@
 import { WorkspaceNode } from '../types/notes';
 import { parseFrontmatter } from './frontmatterUtils';
+import { isFlowchartFile } from './localFs';
 
 export interface WikiLinkMatch {
   from: number;
@@ -254,7 +255,7 @@ export function resolveWikiLinkTarget(
   const cleanTarget = normalizeWikiTarget(rawTarget);
   if (!cleanTarget) return null;
   const needle = cleanTarget.toLowerCase();
-  const files = nodes.filter((n) => n.type === 'file');
+  const files = nodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name));
 
   // 1. Exact relative path stem match (e.g., "Projects/Launch Plan")
   const exactRelMatch = files.find(
@@ -305,7 +306,7 @@ function createWikiResolver(nodes: WorkspaceNode[]) {
   const byGlobalStem = new Map<string, WorkspaceNode>();
 
   for (const n of nodes) {
-    if (n.type !== 'file') continue;
+    if (n.type !== 'file' || isFlowchartFile(n.name)) continue;
     const relKey = getRelativeNoteStem(n.id).toLowerCase();
     if (!byRelStem.has(relKey)) {
       byRelStem.set(relKey, n);
@@ -353,13 +354,13 @@ export function computeBacklinks(
   activeFile: WorkspaceNode | null,
   nodes: WorkspaceNode[]
 ): BacklinkEntry[] {
-  if (!activeFile || activeFile.type !== 'file') return [];
+  if (!activeFile || activeFile.type !== 'file' || isFlowchartFile(activeFile.name)) return [];
 
   const resolve = createWikiResolver(nodes);
   const entries: BacklinkEntry[] = [];
 
   for (const node of nodes) {
-    if (node.type !== 'file' || node.id === activeFile.id) continue;
+    if (node.type !== 'file' || isFlowchartFile(node.name) || node.id === activeFile.id) continue;
     const text = node.content ?? '';
     if (!text.includes('[[')) continue;
     const links = findWikiLinks(text);
@@ -394,7 +395,7 @@ export function computeOutgoingWikiLinks(
   activeFile: WorkspaceNode | null,
   nodes: WorkspaceNode[]
 ): OutgoingWikiLinkEntry[] {
-  if (!activeFile || activeFile.type !== 'file') return [];
+  if (!activeFile || activeFile.type !== 'file' || isFlowchartFile(activeFile.name)) return [];
   const text = activeFile.content ?? '';
   const links = findWikiLinks(text);
   const seen = new Set<string>();
@@ -425,7 +426,7 @@ export function computeUnlinkedMentions(
   activeFile: WorkspaceNode | null,
   nodes: WorkspaceNode[]
 ): UnlinkedMentionEntry[] {
-  if (!activeFile || activeFile.type !== 'file') return [];
+  if (!activeFile || activeFile.type !== 'file' || isFlowchartFile(activeFile.name)) return [];
   const stem = getNoteStem(activeFile.name).trim();
   if (stem.length < 3) return [];
 
@@ -434,7 +435,7 @@ export function computeUnlinkedMentions(
   const results: UnlinkedMentionEntry[] = [];
 
   for (const node of nodes) {
-    if (node.type !== 'file' || node.id === activeFile.id) continue;
+    if (node.type !== 'file' || isFlowchartFile(node.name) || node.id === activeFile.id) continue;
     const text = node.content ?? '';
     if (!text) continue;
 

@@ -4,7 +4,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 
 const STATE_FILE = () => path.join(app.getPath('userData'), 'mica-desktop-state.json');
-const ALLOWED_EXTENSIONS = new Set(['.md', '.markdown', '.txt']);
+const ALLOWED_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.flow']);
 const IGNORED_FOLDERS = new Set(['.git', 'node_modules', '.obsidian', '.vscode', 'dist', 'release']);
 
 let mainWindow = null;
@@ -13,7 +13,9 @@ let pendingLaunchFilePath = null;
 let isClosingConfirmed = false;
 
 function isSupportedMarkdownFile(filename) {
-  return ALLOWED_EXTENSIONS.has(path.extname(filename).toLowerCase());
+  const lower = String(filename || '').toLowerCase();
+  if (lower.endsWith('.flow.json')) return true;
+  return ALLOWED_EXTENSIONS.has(path.extname(lower));
 }
 
 function extractMarkdownArg(argv) {

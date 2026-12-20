@@ -2816,6 +2816,11 @@ export default function App() {
               }
             >
               <MindmapView
+                workspaceKey={
+                  storageSource === 'browser'
+                    ? 'browser'
+                    : `${storageSource}:${localFolderName || 'default'}`
+                }
                 workspaceNodes={nodes}
                 activeFileId={activeFileId}
                 selectedLabels={mindmapSelectedLabels}

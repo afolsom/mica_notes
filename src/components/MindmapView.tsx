@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   FilePlus2,
   FileText,
+  Layers,
   Maximize2,
   Minus,
   Network,
@@ -17,12 +18,19 @@ import {
 import { WorkspaceNode } from '../types/notes';
 import {
   buildMindmapGraph,
+  clearPersistedMindmapLayout,
+  computeCollectionBounds,
   getNodeRadius,
+  loadPersistedMindmapLayout,
+  MindmapCollection,
+  MindmapCollectionBounds,
   MindmapEdge,
   MindmapNode,
+  savePersistedMindmapLayout,
 } from '../utils/mindmapUtils';
 
 interface MindmapViewProps {
+  workspaceKey: string;
   workspaceNodes: WorkspaceNode[];
   activeFileId: string | null;
   selectedLabels: string[];
@@ -38,7 +46,55 @@ interface ViewportTransform {
   scale: number;
 }
 
+type ActiveDragState =
+  | {
+      type: 'pan';
+      startClientX: number;
+      startClientY: number;
+      startOriginX: number;
+      startOriginY: number;
+      moved: boolean;
+    }
+  | {
+      type: 'node';
+      nodeId: string;
+      startClientX: number;
+      startClientY: number;
+      startOriginX: number;
+      startOriginY: number;
+      moved: boolean;
+    }
+  | {
+      type: 'collection';
+      collectionId: string;
+      memberStarts: Array<{ id: string; x: number; y: number }>;
+      startClientX: number;
+      startClientY: number;
+      moved: boolean;
+    };
+
+function roundedTopRectPath(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number
+): string {
+  const r = Math.min(radius, width / 2, height);
+  return [
+    `M ${(x + r).toFixed(1)} ${y.toFixed(1)}`,
+    `H ${(x + width - r).toFixed(1)}`,
+    `Q ${(x + width).toFixed(1)} ${y.toFixed(1)} ${(x + width).toFixed(1)} ${(y + r).toFixed(1)}`,
+    `V ${(y + height).toFixed(1)}`,
+    `H ${x.toFixed(1)}`,
+    `V ${(y + r).toFixed(1)}`,
+    `Q ${x.toFixed(1)} ${y.toFixed(1)} ${(x + r).toFixed(1)} ${y.toFixed(1)}`,
+    'Z',
+  ].join(' ');
+}
+
 export const MindmapView: React.FC<MindmapViewProps> = ({
+  workspaceKey,
   workspaceNodes,
   activeFileId,
   selectedLabels,
@@ -48,7 +104,37 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
   onCloseMindmap,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
-  const savedPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+
+  // Synchronously load saved layout for this workspace on first render so nodes open in-place with zero flash
+  const initialPersistedRef = useRef<ReturnType<typeof loadPersistedMindmapLayout> | undefined>(
+    undefined
+  );
+  if (initialPersistedRef.current === undefined) {
+    initialPersistedRef.current = loadPersistedMindmapLayout(workspaceKey);
+  }
+  const initialPersisted = initialPersistedRef.current;
+
+  const loadedWorkspaceKeyRef = useRef<string>(workspaceKey);
+  const savedPositionsRef = useRef<Map<string, { x: number; y: number }>>(
+    new Map(Object.entries(initialPersisted?.positions ?? {}))
+  );
+  const persistedPositionsSnapshotRef = useRef<Record<string, { x: number; y: number }>>({
+    ...(initialPersisted?.positions ?? {}),
+  });
+  const pendingSavedViewportRef = useRef<ViewportTransform | null>(
+    initialPersisted?.viewport ?? null
+  );
+  const hasCustomizedLayoutRef = useRef<boolean>(
+    Boolean(initialPersisted && Object.keys(initialPersisted.positions).length > 0)
+  );
+  const persistTimerRef = useRef<number | null>(null);
+
+  const [collectionNames, setCollectionNames] = useState<Record<string, string>>(
+    () => ({ ...(initialPersisted?.collectionNames ?? {}) })
+  );
+  const collectionNamesRef = useRef<Record<string, string>>(collectionNames);
+  collectionNamesRef.current = collectionNames;
+
   const [positionsTick, setPositionsTick] = useState(0);
   const [dragTick, setDragTick] = useState(0);
 
@@ -59,20 +145,41 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(activeFileId);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, scale: 1 });
+  const [hoveredCollectionId, setHoveredCollectionId] = useState<string | null>(null);
+  const [collectionZOrder, setCollectionZOrder] = useState<string[]>([]);
+
+  const [viewport, setViewport] = useState<ViewportTransform>(
+    () => initialPersisted?.viewport ?? { x: 0, y: 0, scale: 1 }
+  );
+  const viewportRef = useRef<ViewportTransform>(viewport);
+  viewportRef.current = viewport;
+
   const [initializedFit, setInitializedFit] = useState(false);
 
-  const dragStateRef = useRef<{
-    type: 'pan' | 'node';
-    nodeId?: string;
-    startClientX: number;
-    startClientY: number;
-    startOriginX: number;
-    startOriginY: number;
-    moved: boolean;
-  } | null>(null);
+  const dragStateRef = useRef<ActiveDragState | null>(null);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingCollectionId, setDraggingCollectionId] = useState<string | null>(null);
+
+  // Reload saved layout if the user switches workspace/folder while Mindmap is open
+  useEffect(() => {
+    if (loadedWorkspaceKeyRef.current === workspaceKey) return;
+    loadedWorkspaceKeyRef.current = workspaceKey;
+    const loaded = loadPersistedMindmapLayout(workspaceKey);
+    savedPositionsRef.current = new Map(Object.entries(loaded?.positions ?? {}));
+    persistedPositionsSnapshotRef.current = { ...(loaded?.positions ?? {}) };
+    pendingSavedViewportRef.current = loaded?.viewport ?? null;
+    hasCustomizedLayoutRef.current = Boolean(
+      loaded && Object.keys(loaded.positions).length > 0
+    );
+    setCollectionNames({ ...(loaded?.collectionNames ?? {}) });
+    setSelectedCollectionId(null);
+    setInitializedFit(false);
+    setPositionsTick((t) => t + 1);
+    setDragTick((t) => t + 1);
+  }, [workspaceKey]);
 
   const graph = useMemo(
     () =>
@@ -124,58 +231,254 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
     [graph.nodes, livePositionsMap, dragTick]
   );
 
-  // Maintain valid selectedNodeId when filter changes
+  const nodeMap = useMemo(() => {
+    const m = new Map<string, MindmapNode>();
+    positionedNodes.forEach((n) => m.set(n.id, n));
+    return m;
+  }, [positionedNodes]);
+
+  // Compute live bounding boxes for all Collections in deterministic / interaction z-order
+  const renderedCollections = useMemo(() => {
+    const zRank = new Map<string, number>();
+    collectionZOrder.forEach((id, idx) => zRank.set(id, idx));
+
+    const items: Array<{
+      collection: MindmapCollection;
+      bounds: MindmapCollectionBounds;
+      title: string;
+    }> = [];
+
+    for (const col of graph.collections) {
+      const bounds = computeCollectionBounds(col, nodeMap);
+      if (!bounds) continue;
+      items.push({
+        collection: col,
+        bounds,
+        title: collectionNames[col.id]?.trim() || col.defaultTitle,
+      });
+    }
+
+    items.sort((a, b) => {
+      const aDrag = a.collection.id === draggingCollectionId ? 1 : 0;
+      const bDrag = b.collection.id === draggingCollectionId ? 1 : 0;
+      if (aDrag !== bDrag) return aDrag - bDrag;
+      const aRank = zRank.get(a.collection.id) ?? -1;
+      const bRank = zRank.get(b.collection.id) ?? -1;
+      return aRank - bRank;
+    });
+
+    return items;
+  }, [graph.collections, nodeMap, collectionNames, collectionZOrder, draggingCollectionId]);
+
+  const collectionByNodeId = useMemo(() => {
+    const map = new Map<string, MindmapCollection>();
+    for (const col of graph.collections) {
+      for (const id of col.nodeIds) {
+        map.set(id, col);
+      }
+    }
+    return map;
+  }, [graph.collections]);
+
+  const persistLayoutNow = useCallback(
+    (
+      overrideViewport?: ViewportTransform,
+      overrideNames?: Record<string, string>
+    ) => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+
+      const mergedPositions: Record<string, { x: number; y: number }> = {
+        ...persistedPositionsSnapshotRef.current,
+      };
+      savedPositionsRef.current.forEach((coord, id) => {
+        if (Number.isFinite(coord.x) && Number.isFinite(coord.y)) {
+          mergedPositions[id] = {
+            x: Math.round(coord.x * 10) / 10,
+            y: Math.round(coord.y * 10) / 10,
+          };
+        }
+      });
+      persistedPositionsSnapshotRef.current = mergedPositions;
+
+      const vp = overrideViewport ?? viewportRef.current;
+      const names = overrideNames ?? collectionNamesRef.current;
+
+      savePersistedMindmapLayout(workspaceKey, {
+        positions: mergedPositions,
+        viewport: {
+          x: Math.round(vp.x * 10) / 10,
+          y: Math.round(vp.y * 10) / 10,
+          scale: Math.round(vp.scale * 1000) / 1000,
+        },
+        collectionNames: names,
+        updatedAt: Date.now(),
+      });
+    },
+    [workspaceKey]
+  );
+
+  const schedulePersistLayout = useCallback(() => {
+    if (!hasCustomizedLayoutRef.current) return;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      persistLayoutNow();
+    }, 240);
+  }, [persistLayoutNow]);
+
+  // Flush any pending layout persistence when closing Mindmap or unloading
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+        if (hasCustomizedLayoutRef.current) {
+          persistLayoutNow();
+        }
+      }
+    };
+  }, [persistLayoutNow]);
+
+  // Maintain valid selection when filter changes
   useEffect(() => {
     if (selectedNodeId && !positionedNodes.some((n) => n.id === selectedNodeId)) {
       setSelectedNodeId(null);
     }
   }, [positionedNodes, selectedNodeId]);
 
-  const fitGraphToView = useCallback((nodesToFit: MindmapNode[]) => {
-    const svg = svgRef.current;
-    if (!svg || nodesToFit.length === 0) {
-      setViewport({ x: 0, y: 0, scale: 1 });
-      return;
-    }
-    const rect = svg.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const n of nodesToFit) {
-      minX = Math.min(minX, n.x - 70);
-      maxX = Math.max(maxX, n.x + 70);
-      minY = Math.min(minY, n.y - 50);
-      maxY = Math.max(maxY, n.y + 65);
-    }
-
-    const graphW = Math.max(200, maxX - minX);
-    const graphH = Math.max(160, maxY - minY);
-    const padding = 64;
-    const scaleX = (rect.width - padding * 2) / graphW;
-    const scaleY = (rect.height - padding * 2) / graphH;
-    const nextScale = Math.max(0.35, Math.min(1.25, Math.min(scaleX, scaleY)));
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-
-    setViewport({
-      scale: nextScale,
-      x: rect.width / 2 - centerX * nextScale,
-      y: rect.height / 2 - centerY * nextScale,
-    });
-  }, []);
-
   useEffect(() => {
-    if (!initializedFit && positionedNodes.length > 0) {
-      fitGraphToView(positionedNodes);
-      setInitializedFit(true);
+    if (
+      selectedCollectionId &&
+      !graph.collections.some((c) => c.id === selectedCollectionId)
+    ) {
+      setSelectedCollectionId(null);
     }
-  }, [initializedFit, positionedNodes, fitGraphToView]);
+  }, [graph.collections, selectedCollectionId]);
+
+  const fitBoundsToView = useCallback(
+    (bounds: { minX: number; maxX: number; minY: number; maxY: number }, maxScale = 1.25) => {
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const graphW = Math.max(200, bounds.maxX - bounds.minX);
+      const graphH = Math.max(160, bounds.maxY - bounds.minY);
+      const padding = 56;
+      const scaleX = (rect.width - padding * 2) / graphW;
+      const scaleY = (rect.height - padding * 2) / graphH;
+      const nextScale = Math.max(0.28, Math.min(maxScale, Math.min(scaleX, scaleY)));
+      const centerX = (bounds.minX + bounds.maxX) / 2;
+      const centerY = (bounds.minY + bounds.maxY) / 2;
+
+      const nextViewport: ViewportTransform = {
+        scale: nextScale,
+        x: rect.width / 2 - centerX * nextScale,
+        y: rect.height / 2 - centerY * nextScale,
+      };
+      setViewport(nextViewport);
+      if (hasCustomizedLayoutRef.current) {
+        persistLayoutNow(nextViewport);
+      }
+    },
+    [persistLayoutNow]
+  );
+
+  const fitGraphToView = useCallback(
+    (
+      nodesToFit: MindmapNode[],
+      collectionsToFit: Array<{ bounds: MindmapCollectionBounds }> = []
+    ) => {
+      if (nodesToFit.length === 0) {
+        setViewport({ x: 0, y: 0, scale: 1 });
+        return;
+      }
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of nodesToFit) {
+        minX = Math.min(minX, n.x - 75);
+        maxX = Math.max(maxX, n.x + 75);
+        minY = Math.min(minY, n.y - 52);
+        maxY = Math.max(maxY, n.y + 65);
+      }
+      for (const item of collectionsToFit) {
+        minX = Math.min(minX, item.bounds.x - 12);
+        maxX = Math.max(maxX, item.bounds.x + item.bounds.width + 12);
+        minY = Math.min(minY, item.bounds.y - 12);
+        maxY = Math.max(maxY, item.bounds.y + item.bounds.height + 12);
+      }
+      fitBoundsToView({ minX, maxX, minY, maxY }, 1.2);
+    },
+    [fitBoundsToView]
+  );
+
+  const fitCollectionToView = useCallback(
+    (collection: MindmapCollection) => {
+      const bounds = computeCollectionBounds(collection, nodeMap);
+      if (!bounds) return;
+      fitBoundsToView(
+        {
+          minX: bounds.x - 24,
+          maxX: bounds.x + bounds.width + 24,
+          minY: bounds.y - 24,
+          maxY: bounds.y + bounds.height + 24,
+        },
+        1.35
+      );
+    },
+    [nodeMap, fitBoundsToView]
+  );
+
+  // Restore saved viewport if visible graph overlaps it; otherwise auto-fit cleanly
+  useEffect(() => {
+    if (initializedFit || positionedNodes.length === 0) return;
+
+    const svg = svgRef.current;
+    const savedVp = pendingSavedViewportRef.current;
+    if (svg && savedVp && hasCustomizedLayoutRef.current) {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const anyNodeVisible = positionedNodes.some((n) => {
+          const sx = n.x * savedVp.scale + savedVp.x;
+          const sy = n.y * savedVp.scale + savedVp.y;
+          return sx >= -120 && sx <= rect.width + 120 && sy >= -120 && sy <= rect.height + 120;
+        });
+        if (anyNodeVisible) {
+          setViewport(savedVp);
+          pendingSavedViewportRef.current = null;
+          setInitializedFit(true);
+          return;
+        }
+      }
+    }
+
+    pendingSavedViewportRef.current = null;
+    fitGraphToView(positionedNodes, renderedCollections);
+    setInitializedFit(true);
+  }, [initializedFit, positionedNodes, renderedCollections, fitGraphToView]);
 
   const handleResetLayout = useCallback(() => {
     savedPositionsRef.current.clear();
+    persistedPositionsSnapshotRef.current = {};
+    hasCustomizedLayoutRef.current = false;
+    pendingSavedViewportRef.current = null;
+    if (Object.keys(collectionNamesRef.current).length > 0) {
+      savePersistedMindmapLayout(workspaceKey, {
+        positions: {},
+        collectionNames: collectionNamesRef.current,
+        updatedAt: Date.now(),
+      });
+    } else {
+      clearPersistedMindmapLayout(workspaceKey);
+    }
+
     const fresh = buildMindmapGraph(workspaceNodes, {
       selectedLabels,
       onlyUnlabeled,
@@ -183,13 +486,21 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
       includeUncreated,
       onlyLinked,
     });
+    const freshMap = new Map<string, MindmapNode>();
     for (const n of fresh.nodes) {
       savedPositionsRef.current.set(n.id, { x: n.x, y: n.y });
+      freshMap.set(n.id, n);
     }
+    const freshCollectionBounds = fresh.collections
+      .map((c) => computeCollectionBounds(c, freshMap))
+      .filter((b): b is MindmapCollectionBounds => Boolean(b))
+      .map((bounds) => ({ bounds }));
+
     setPositionsTick((t) => t + 1);
     setDragTick((t) => t + 1);
-    window.requestAnimationFrame(() => fitGraphToView(fresh.nodes));
+    window.requestAnimationFrame(() => fitGraphToView(fresh.nodes, freshCollectionBounds));
   }, [
+    workspaceKey,
     workspaceNodes,
     selectedLabels,
     onlyUnlabeled,
@@ -199,43 +510,63 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
     fitGraphToView,
   ]);
 
-  const zoomAroundCenter = useCallback((factor: number) => {
+  const zoomAroundCenter = useCallback(
+    (factor: number) => {
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+
+      setViewport((prev) => {
+        const nextScale = Math.max(0.22, Math.min(2.5, prev.scale * factor));
+        const ratio = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: cx - (cx - prev.x) * ratio,
+          y: cy - (cy - prev.y) * ratio,
+        };
+      });
+      schedulePersistLayout();
+    },
+    [schedulePersistLayout]
+  );
+
+  // Smooth non-passive wheel zoom with gentle delta clamping
+  useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
 
-    setViewport((prev) => {
-      const nextScale = Math.max(0.25, Math.min(2.5, prev.scale * factor));
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        x: cx - (cx - prev.x) * ratio,
-        y: cy - (cy - prev.y) * ratio,
-      };
-    });
-  }, []);
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
 
-  const handleWheel = useCallback((e: React.WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.1 : 0.91;
+      let deltaY = e.deltaY;
+      if (e.deltaMode === 1) deltaY *= 24;
+      else if (e.deltaMode === 2) deltaY *= 240;
 
-    setViewport((prev) => {
-      const nextScale = Math.max(0.25, Math.min(2.5, prev.scale * factor));
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        x: px - (px - prev.x) * ratio,
-        y: py - (py - prev.y) * ratio,
-      };
-    });
-  }, []);
+      const clamped = Math.max(-90, Math.min(90, deltaY));
+      const factor = Math.exp(-clamped * 0.0016);
+
+      setViewport((prev) => {
+        const nextScale = Math.max(0.22, Math.min(2.5, prev.scale * factor));
+        const ratio = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: px - (px - prev.x) * ratio,
+          y: py - (py - prev.y) * ratio,
+        };
+      });
+      schedulePersistLayout();
+    };
+
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      svg.removeEventListener('wheel', onWheel);
+    };
+  }, [positionedNodes.length, schedulePersistLayout]);
 
   const handleBackgroundPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
@@ -251,9 +582,39 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
+  const handleCollectionPointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    collection: MindmapCollection
+  ) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+
+    const memberStarts: Array<{ id: string; x: number; y: number }> = [];
+    for (const id of collection.nodeIds) {
+      const pos = savedPositionsRef.current.get(id) ?? nodeMap.get(id);
+      if (pos) {
+        memberStarts.push({ id, x: pos.x, y: pos.y });
+      }
+    }
+
+    setCollectionZOrder((prev) => [...prev.filter((id) => id !== collection.id), collection.id]);
+    setDraggingCollectionId(collection.id);
+
+    dragStateRef.current = {
+      type: 'collection',
+      collectionId: collection.id,
+      memberStarts,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      moved: false,
+    };
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
   const handleNodePointerDown = (e: React.PointerEvent<SVGGElement>, node: MindmapNode) => {
     e.stopPropagation();
     if (e.button !== 0) return;
+    setDraggingNodeId(node.id);
     dragStateRef.current = {
       type: 'node',
       nodeId: node.id,
@@ -281,10 +642,22 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
         x: drag.startOriginX + dx,
         y: drag.startOriginY + dy,
       }));
-    } else if (drag.type === 'node' && drag.nodeId) {
-      const worldX = drag.startOriginX + dx / viewport.scale;
-      const worldY = drag.startOriginY + dy / viewport.scale;
+    } else if (drag.type === 'node') {
+      const scale = viewportRef.current.scale;
+      const worldX = drag.startOriginX + dx / scale;
+      const worldY = drag.startOriginY + dy / scale;
       savedPositionsRef.current.set(drag.nodeId, { x: worldX, y: worldY });
+      setDragTick((t) => t + 1);
+    } else if (drag.type === 'collection') {
+      const scale = viewportRef.current.scale;
+      const worldDx = dx / scale;
+      const worldDy = dy / scale;
+      for (const m of drag.memberStarts) {
+        savedPositionsRef.current.set(m.id, {
+          x: m.x + worldDx,
+          y: m.y + worldDy,
+        });
+      }
       setDragTick((t) => t + 1);
     }
   };
@@ -294,18 +667,33 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
     if (!drag) return;
     dragStateRef.current = null;
     setIsDraggingCanvas(false);
+    setDraggingNodeId(null);
+    setDraggingCollectionId(null);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       // ignore if not captured
     }
 
-    if (!drag.moved) {
-      if (drag.type === 'node' && drag.nodeId) {
-        setSelectedNodeId(drag.nodeId);
-      } else if (drag.type === 'pan') {
-        setSelectedNodeId(null);
+    if (drag.moved) {
+      if (drag.type === 'node' || drag.type === 'collection') {
+        hasCustomizedLayoutRef.current = true;
+        persistLayoutNow();
+      } else if (drag.type === 'pan' && hasCustomizedLayoutRef.current) {
+        schedulePersistLayout();
       }
+      return;
+    }
+
+    if (drag.type === 'node') {
+      setSelectedCollectionId(null);
+      setSelectedNodeId(drag.nodeId);
+    } else if (drag.type === 'collection') {
+      setSelectedNodeId(null);
+      setSelectedCollectionId(drag.collectionId);
+    } else if (drag.type === 'pan') {
+      setSelectedNodeId(null);
+      setSelectedCollectionId(null);
     }
   };
 
@@ -328,37 +716,63 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
 
   const focusNodeInViewport = useCallback(
     (nodeId: string) => {
+      setSelectedCollectionId(null);
       setSelectedNodeId(nodeId);
       const pos = savedPositionsRef.current.get(nodeId);
       const svg = svgRef.current;
       if (!pos || !svg) return;
       const rect = svg.getBoundingClientRect();
-      setViewport((prev) => ({
-        ...prev,
-        x: rect.width / 2 - pos.x * prev.scale,
-        y: rect.height / 2 - pos.y * prev.scale,
-      }));
+      const nextViewport: ViewportTransform = {
+        ...viewportRef.current,
+        x: rect.width / 2 - pos.x * viewportRef.current.scale,
+        y: rect.height / 2 - pos.y * viewportRef.current.scale,
+      };
+      setViewport(nextViewport);
+      if (hasCustomizedLayoutRef.current) {
+        persistLayoutNow(nextViewport);
+      }
     },
-    []
+    [persistLayoutNow]
   );
 
-  // Build adjacency & lookup maps for fast highlight rendering and inspector drawer
-  const nodeMap = useMemo(() => {
-    const m = new Map<string, MindmapNode>();
-    positionedNodes.forEach((n) => m.set(n.id, n));
-    return m;
-  }, [positionedNodes]);
+  const handleRenameCollection = useCallback(
+    (collectionId: string, nextValue: string) => {
+      setCollectionNames((prev) => {
+        const updated = { ...prev };
+        if (nextValue.trim()) {
+          updated[collectionId] = nextValue;
+        } else {
+          delete updated[collectionId];
+        }
+        hasCustomizedLayoutRef.current = true;
+        persistLayoutNow(undefined, updated);
+        return updated;
+      });
+    },
+    [persistLayoutNow]
+  );
 
+  // Highlight / focus logic for individual nodes and Collections
   const focusId = hoveredNodeId ?? selectedNodeId;
+  const activeCollectionFocusId = focusId
+    ? null
+    : draggingCollectionId ?? hoveredCollectionId ?? selectedCollectionId;
+
   const connectedSet = useMemo(() => {
-    if (!focusId) return null;
-    const set = new Set<string>([focusId]);
-    for (const e of graph.edges) {
-      if (e.sourceId === focusId) set.add(e.targetId);
-      if (e.targetId === focusId) set.add(e.sourceId);
+    if (focusId) {
+      const set = new Set<string>([focusId]);
+      for (const e of graph.edges) {
+        if (e.sourceId === focusId) set.add(e.targetId);
+        if (e.targetId === focusId) set.add(e.sourceId);
+      }
+      return set;
     }
-    return set;
-  }, [focusId, graph.edges]);
+    if (activeCollectionFocusId) {
+      const col = graph.collections.find((c) => c.id === activeCollectionFocusId);
+      if (col) return new Set<string>(col.nodeIds);
+    }
+    return null;
+  }, [focusId, activeCollectionFocusId, graph.edges, graph.collections]);
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const searchMatchedIds = useMemo(() => {
@@ -378,6 +792,24 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
   }, [normalizedSearch, positionedNodes]);
 
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
+  const selectedNodeCollection = selectedNode
+    ? collectionByNodeId.get(selectedNode.id) ?? null
+    : null;
+
+  const selectedCollection = selectedCollectionId
+    ? graph.collections.find((c) => c.id === selectedCollectionId) ?? null
+    : null;
+
+  const selectedCollectionMembers = useMemo(() => {
+    if (!selectedCollection) return [];
+    return selectedCollection.nodeIds
+      .map((id) => nodeMap.get(id))
+      .filter((n): n is MindmapNode => Boolean(n))
+      .sort((a, b) => {
+        if (b.degree !== a.degree) return b.degree - a.degree;
+        return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+      });
+  }, [selectedCollection, nodeMap]);
 
   const selectedIncoming = useMemo(() => {
     if (!selectedNode) return [];
@@ -467,6 +899,12 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
                 Mindmap
               </h2>
               <span className="text-[12px] text-[#6B6B6B] dark:text-[#9A9A9A] tabular-nums whitespace-nowrap">
+                {graph.collections.length > 0 && (
+                  <>
+                    · {graph.collections.length}{' '}
+                    {graph.collections.length === 1 ? 'collection' : 'collections'}{' '}
+                  </>
+                )}
                 · {positionedNodes.length} {positionedNodes.length === 1 ? 'note' : 'notes'} ·{' '}
                 {graph.edges.length} {graph.edges.length === 1 ? 'link' : 'links'}
               </span>
@@ -567,7 +1005,7 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
 
             <button
               type="button"
-              onClick={() => fitGraphToView(positionedNodes)}
+              onClick={() => fitGraphToView(positionedNodes, renderedCollections)}
               title="Fit mindmap to screen"
               className="flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -578,7 +1016,7 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
             <button
               type="button"
               onClick={handleResetLayout}
-              title="Re-arrange node positions"
+              title="Reset saved positions and re-arrange collections automatically"
               className="flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -664,7 +1102,7 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
         </div>
       </div>
 
-      {/* Main Graph Viewport + Optional Node Inspector */}
+      {/* Main Graph Viewport + Optional Node/Collection Inspector */}
       <div className="flex flex-1 min-h-0 relative overflow-hidden">
         <div className="flex-1 min-w-0 min-h-0 relative mindmap-grid-surface">
           {positionedNodes.length === 0 ? (
@@ -701,15 +1139,16 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
           ) : (
             <svg
               ref={svgRef}
-              onWheel={handleWheel}
               onPointerDown={handleBackgroundPointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
               role="img"
-              aria-label="Interactive backlink mindmap"
+              aria-label="Interactive backlink mindmap with draggable collections"
               className={`w-full h-full block touch-none ${
-                isDraggingCanvas ? 'cursor-grabbing' : 'cursor-grab'
+                isDraggingCanvas || draggingCollectionId || draggingNodeId
+                  ? 'cursor-grabbing'
+                  : 'cursor-grab'
               }`}
             >
               <defs>
@@ -727,15 +1166,153 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
               </defs>
 
               <g transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.scale})`}>
-                {/* Backlink Edges */}
+                {/* Layer 1: Linked-Note Collections (draggable as a group) */}
                 <g>
+                  {renderedCollections.map(({ collection, bounds, title }) => {
+                    const isSelectedCol = collection.id === selectedCollectionId;
+                    const isDraggingCol = collection.id === draggingCollectionId;
+                    const isHoveredCol = collection.id === hoveredCollectionId;
+                    const isActiveCol = isSelectedCol || isDraggingCol || isHoveredCol;
+
+                    const containsFocusedNode = connectedSet
+                      ? collection.nodeIds.some((id) => connectedSet.has(id))
+                      : true;
+                    const containsSearchMatch = searchMatchedIds
+                      ? collection.nodeIds.some((id) => searchMatchedIds.has(id))
+                      : true;
+
+                    let colOpacity = 1;
+                    if (focusId && !containsFocusedNode) {
+                      colOpacity = 0.3;
+                    } else if (
+                      activeCollectionFocusId &&
+                      activeCollectionFocusId !== collection.id
+                    ) {
+                      colOpacity = 0.35;
+                    } else if (searchMatchedIds && !containsSearchMatch && !isSelectedCol) {
+                      colOpacity = 0.32;
+                    }
+
+                    const maxChars = Math.max(
+                      12,
+                      Math.floor((bounds.width - 104) / 6.7)
+                    );
+                    const displayTitle =
+                      title.length > maxChars
+                        ? `${title.slice(0, maxChars - 1)}…`
+                        : title;
+
+                    const colorClass =
+                      collection.colorIndex > 0
+                        ? `mindmap-collection-${collection.colorIndex}`
+                        : '';
+
+                    return (
+                      <g
+                        key={collection.id}
+                        style={{ opacity: colOpacity }}
+                        onPointerDown={(e) => handleCollectionPointerDown(e, collection)}
+                        onPointerEnter={() => setHoveredCollectionId(collection.id)}
+                        onPointerLeave={() =>
+                          setHoveredCollectionId((prev) =>
+                            prev === collection.id ? null : prev
+                          )
+                        }
+                        className={`mindmap-collection ${colorClass} ${
+                          isActiveCol ? 'is-active' : ''
+                        } ${isDraggingCol ? 'cursor-grabbing' : 'cursor-grab'} transition-opacity duration-150`}
+                      >
+                        <title>
+                          {title} ({collection.nodeIds.length} linked notes) · Drag to move entire collection · Click to inspect
+                        </title>
+
+                        {/* Collection Container Frame */}
+                        <rect
+                          x={bounds.x}
+                          y={bounds.y}
+                          width={bounds.width}
+                          height={bounds.height}
+                          rx={12}
+                          ry={12}
+                          strokeWidth={isDraggingCol || isSelectedCol ? 1.8 : 1.1}
+                          className="mindmap-collection-frame"
+                        />
+
+                        {/* Header Bar Fill */}
+                        <path
+                          d={roundedTopRectPath(
+                            bounds.x,
+                            bounds.y,
+                            bounds.width,
+                            bounds.headerHeight,
+                            12
+                          )}
+                          className="mindmap-collection-header pointer-events-none"
+                        />
+
+                        {/* Header Hairline Divider */}
+                        <line
+                          x1={bounds.x + 1}
+                          y1={bounds.y + bounds.headerHeight}
+                          x2={bounds.x + bounds.width - 1}
+                          y2={bounds.y + bounds.headerHeight}
+                          strokeWidth={0.9}
+                          className="mindmap-collection-divider pointer-events-none"
+                        />
+
+                        {/* Subtle 6-Dot Drag Handle Grip */}
+                        <g className="mindmap-collection-grip pointer-events-none">
+                          <circle cx={bounds.x + 12} cy={bounds.y + 11.5} r={1.25} />
+                          <circle cx={bounds.x + 16.5} cy={bounds.y + 11.5} r={1.25} />
+                          <circle cx={bounds.x + 12} cy={bounds.y + 16} r={1.25} />
+                          <circle cx={bounds.x + 16.5} cy={bounds.y + 16} r={1.25} />
+                          <circle cx={bounds.x + 12} cy={bounds.y + 20.5} r={1.25} />
+                          <circle cx={bounds.x + 16.5} cy={bounds.y + 20.5} r={1.25} />
+                        </g>
+
+                        {/* Collection Title */}
+                        <text
+                          x={bounds.x + 25}
+                          y={bounds.y + 20.2}
+                          className="mindmap-collection-title text-[11.5px] font-semibold pointer-events-none"
+                        >
+                          {displayTitle}
+                        </text>
+
+                        {/* Unboxed Member Count */}
+                        <text
+                          x={bounds.x + bounds.width - 12}
+                          y={bounds.y + 20}
+                          textAnchor="end"
+                          className="mindmap-collection-meta text-[10.5px] font-medium tabular-nums pointer-events-none"
+                        >
+                          {collection.nodeIds.length} notes
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+
+                {/* Layer 2: Backlink Edges */}
+                <g className="pointer-events-none">
                   {graph.edges.map((edge) => {
                     const d = renderEdgePath(edge);
                     if (!d) return null;
 
-                    const isHighlighted =
-                      focusId && (edge.sourceId === focusId || edge.targetId === focusId);
-                    const isDimmed = Boolean(focusId && !isHighlighted);
+                    const isHighlightedByNode = Boolean(
+                      focusId && (edge.sourceId === focusId || edge.targetId === focusId)
+                    );
+                    const isHighlightedByCollection = Boolean(
+                      !focusId &&
+                        activeCollectionFocusId &&
+                        connectedSet &&
+                        connectedSet.has(edge.sourceId) &&
+                        connectedSet.has(edge.targetId)
+                    );
+                    const isHighlighted = isHighlightedByNode || isHighlightedByCollection;
+                    const isDimmed = Boolean(
+                      (focusId || activeCollectionFocusId) && !isHighlighted
+                    );
 
                     return (
                       <path
@@ -749,7 +1326,7 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
                           isHighlighted
                             ? 'text-[#0067C0] dark:text-[#60CDFF]'
                             : isDimmed
-                            ? 'text-[#9A9AA2]/25 dark:text-[#6E6E76]/25'
+                            ? 'text-[#9A9AA2]/22 dark:text-[#6E6E76]/22'
                             : 'text-[#8B8B94]/65 dark:text-[#8E8E98]/60'
                         }`}
                       />
@@ -757,12 +1334,13 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
                   })}
                 </g>
 
-                {/* Note Nodes */}
+                {/* Layer 3: Individual Note Nodes (draggable individually inside or outside Collections) */}
                 <g>
                   {positionedNodes.map((node) => {
                     const r = getNodeRadius(node);
                     const isSelected = node.id === selectedNodeId;
                     const isHovered = node.id === hoveredNodeId;
+                    const isDraggingThis = node.id === draggingNodeId;
                     const isActiveDoc = node.id === activeFileId;
                     const isNeighbor = connectedSet ? connectedSet.has(node.id) : true;
                     const isSearchMatch = searchMatchedIds
@@ -770,7 +1348,7 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
                       : false;
 
                     let opacity = 1;
-                    if (focusId && !isNeighbor) {
+                    if ((focusId || activeCollectionFocusId) && !isNeighbor) {
                       opacity = 0.25;
                     } else if (searchMatchedIds && !isSearchMatch && !isSelected) {
                       opacity = 0.28;
@@ -798,7 +1376,9 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
                             onOpenNote(node.id);
                           }
                         }}
-                        className="cursor-pointer transition-opacity duration-150"
+                        className={`${
+                          isDraggingThis ? 'cursor-grabbing' : 'cursor-pointer'
+                        } transition-opacity duration-150`}
                       >
                         {/* Active / Selected Halo */}
                         {(isSelected || isActiveDoc || isSearchMatch) && (
@@ -859,11 +1439,11 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
           {/* Quiet Legend / Usage Hint */}
           {positionedNodes.length > 0 && (
             <div className="pointer-events-none absolute bottom-3 left-4 flex items-center gap-3 px-3 py-1.5 rounded-md bg-white/90 dark:bg-[#232325]/90 border border-black/[0.07] dark:border-white/[0.07] text-[11.5px] text-[#5C5C5C] dark:text-[#A4A4A4]">
-              <span>Drag nodes to arrange</span>
+              <span>Drag collection to move group</span>
               <span aria-hidden="true">·</span>
-              <span>Scroll to zoom</span>
+              <span>Drag notes individually</span>
               <span aria-hidden="true">·</span>
-              <span>Click to inspect · Double-click to open</span>
+              <span>Layout saved automatically</span>
             </div>
           )}
         </div>
@@ -918,10 +1498,38 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
                 )}
               </button>
 
+              {/* Parent Collection Link */}
+              {selectedNodeCollection && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-[#767676] dark:text-[#8A8A8A]">
+                    Collection
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedNodeId(null);
+                      setSelectedCollectionId(selectedNodeCollection.id);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 rounded-md bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] hover:border-[#0067C0]/45 dark:hover:border-[#60CDFF]/45 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <Layers className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
+                      <span className="text-[12.5px] font-medium text-[#1A1A1A] dark:text-[#F3F3F3] truncate">
+                        {collectionNames[selectedNodeCollection.id]?.trim() ||
+                          selectedNodeCollection.defaultTitle}
+                      </span>
+                    </span>
+                    <span className="text-[11px] tabular-nums text-[#767676] dark:text-[#8A8A8A] shrink-0">
+                      {selectedNodeCollection.nodeIds.length}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Labels Metadata (Unboxed, zero pills) */}
               {!selectedNode.isVirtual && (
                 <div className="space-y-1">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
+                  <div className="text-[11px] font-medium text-[#767676] dark:text-[#8A8A8A]">
                     Labels
                   </div>
                   {selectedNode.labels.length > 0 ? (
@@ -956,7 +1564,7 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
 
               {/* Incoming Backlinks */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#767676] dark:text-[#8A8A8A]">
                   <span className="flex items-center gap-1">
                     <ArrowLeftRight className="w-3 h-3" />
                     <span>Backlinks</span>
@@ -1000,7 +1608,7 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
               {/* Outgoing Links */}
               {!selectedNode.isVirtual && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[#767676] dark:text-[#8A8A8A]">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-[#767676] dark:text-[#8A8A8A]">
                     <span>Outgoing Links</span>
                     <span className="tabular-nums">{selectedOutgoing.length}</span>
                   </div>
@@ -1056,6 +1664,121 @@ export const MindmapView: React.FC<MindmapViewProps> = ({
                   )}
                 </div>
               )}
+            </div>
+          </aside>
+        )}
+
+        {/* Selected Collection Details Inspector */}
+        {!selectedNode && selectedCollection && (
+          <aside className="w-72 shrink-0 border-l border-black/[0.07] dark:border-white/[0.07] bg-[#F9F9FB] dark:bg-[#222224] flex flex-col min-h-0">
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.06] shrink-0">
+              <div className="min-w-0 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-[#1A1A1A] dark:text-[#F3F3F3] truncate">
+                    {collectionNames[selectedCollection.id]?.trim() ||
+                      selectedCollection.defaultTitle}
+                  </div>
+                  <div className="text-[11.5px] text-[#6B6B6B] dark:text-[#9A9A9A] tabular-nums">
+                    {selectedCollection.nodeIds.length} linked notes ·{' '}
+                    {selectedCollection.edgeCount}{' '}
+                    {selectedCollection.edgeCount === 1 ? 'link' : 'links'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCollectionId(null)}
+                aria-label="Close collection inspector"
+                className="p-1 rounded-md text-[#6B6B6B] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+              {/* Editable Collection Name */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="collection-name-input"
+                  className="block text-[11px] font-medium text-[#767676] dark:text-[#8A8A8A]"
+                >
+                  Collection name
+                </label>
+                <input
+                  id="collection-name-input"
+                  type="text"
+                  value={collectionNames[selectedCollection.id] ?? ''}
+                  onChange={(e) =>
+                    handleRenameCollection(selectedCollection.id, e.target.value)
+                  }
+                  placeholder={selectedCollection.defaultTitle}
+                  className="w-full h-8 px-2.5 rounded-md text-[12.5px] bg-white dark:bg-[#2A2A2D] border border-black/[0.09] dark:border-white/[0.09] text-[#1A1A1A] dark:text-[#F3F3F3] placeholder:text-[#8A8A8A] outline-none focus:border-[#0067C0] dark:focus:border-[#60CDFF]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => fitCollectionToView(selectedCollection)}
+                className="w-full flex items-center justify-center gap-2 h-8 px-3 rounded-md text-[12.5px] font-medium bg-[#0067C0] hover:bg-[#005A9E] dark:bg-[#60CDFF] dark:hover:bg-[#7AD5FF] text-white dark:text-[#141414] transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Focus Collection</span>
+              </button>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#767676] dark:text-[#8A8A8A]">
+                  <span>Notes in Collection</span>
+                  <span className="tabular-nums">{selectedCollectionMembers.length}</span>
+                </div>
+                <div className="space-y-1">
+                  {selectedCollectionMembers.map((member) => (
+                    <div
+                      key={member.id}
+                      className="flex items-center justify-between gap-1 rounded-md bg-white dark:bg-[#2A2A2D] border border-black/[0.06] dark:border-white/[0.06] px-2.5 py-1.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => focusNodeInViewport(member.id)}
+                        className={`text-[12.5px] truncate text-left flex-1 cursor-pointer ${
+                          member.isVirtual
+                            ? 'text-[#6B6B6B] dark:text-[#A4A4A4] hover:text-[#0067C0] dark:hover:text-[#60CDFF]'
+                            : 'font-medium text-[#1A1A1A] dark:text-[#F3F3F3] hover:text-[#0067C0] dark:hover:text-[#60CDFF]'
+                        }`}
+                        title={`Focus ${member.title} on mindmap`}
+                      >
+                        {member.title}
+                      </button>
+                      <span className="text-[10.5px] tabular-nums text-[#8A8A8A] shrink-0 pr-0.5">
+                        {member.degree}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (member.isVirtual && member.virtualTarget) {
+                            onCreateAndOpenTarget(member.virtualTarget);
+                          } else {
+                            onOpenNote(member.id);
+                          }
+                        }}
+                        title={
+                          member.isVirtual
+                            ? `Create & open ${member.fileName}`
+                            : `Open ${member.fileName} in editor`
+                        }
+                        aria-label={`Open ${member.fileName}`}
+                        className="p-1 rounded hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-[#5C5C5C] dark:text-[#A8A8A8] cursor-pointer shrink-0"
+                      >
+                        {member.isVirtual ? (
+                          <FilePlus2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </aside>
         )}

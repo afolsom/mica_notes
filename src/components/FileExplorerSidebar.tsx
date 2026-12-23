@@ -42,6 +42,12 @@ interface InlineCreationState {
   parentId: string | null;
 }
 
+export interface DraggingSidebarFile {
+  id: string;
+  name: string;
+  isMarkdown: boolean;
+}
+
 interface FileExplorerSidebarProps {
   width: number;
   nodes: WorkspaceNode[];
@@ -56,6 +62,8 @@ interface FileExplorerSidebarProps {
   onChangeSortMode: (mode: SortMode) => void;
   onSelectFile: (fileId: string) => void;
   onOpenInSplitPane?: (fileId: string) => void;
+  onFileDragStart?: (file: DraggingSidebarFile) => void;
+  onFileDragEnd?: () => void;
   onCreateNode: (type: 'file' | 'flowchart' | 'folder', parentId: string | null, name: string) => void;
   onRenameNode: (nodeId: string, newName: string) => void;
   onMoveNode: (sourceId: string, targetFolderId: string | null) => void;
@@ -94,6 +102,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onChangeSortMode,
   onSelectFile,
   onOpenInSplitPane,
+  onFileDragStart,
+  onFileDragEnd,
   onCreateNode,
   onRenameNode,
   onMoveNode,
@@ -264,10 +274,12 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     setDraggedId(node.id);
     e.dataTransfer.setData('text/plain', node.id);
     if (node.type === 'file') {
+      const isMarkdown = !isFlowchartFile(node.name) && !isPdfFile(node.name);
       e.dataTransfer.setData('application/x-mica-note-id', node.id);
-      if (!isFlowchartFile(node.name) && !isPdfFile(node.name)) {
+      if (isMarkdown) {
         e.dataTransfer.setData('application/x-mica-markdown-note-id', node.id);
       }
+      onFileDragStart?.({ id: node.id, name: node.name, isMarkdown });
     }
     e.dataTransfer.effectAllowed = 'all';
   };
@@ -275,6 +287,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   const handleDragEnd = () => {
     setDraggedId(null);
     setDropTargetId(null);
+    onFileDragEnd?.();
   };
 
   const canDropInto = (sourceId: string | null, targetFolderId: string | null): boolean => {
@@ -293,6 +306,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     }
     setDraggedId(null);
     setDropTargetId(null);
+    onFileDragEnd?.();
   };
 
   const renderInlineCreator = (depth: number) => {

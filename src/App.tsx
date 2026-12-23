@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, FolderOpen, Info, X } from 'lucide-react';
-import { FileExplorerSidebar } from './components/FileExplorerSidebar';
+import { DraggingSidebarFile, FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { FormatToolbar } from './components/FormatToolbar';
 import type { LinkInsertPayload } from './components/LinkEditorDialog';
 import { MultiPaneWorkspace } from './components/MultiPaneWorkspace';
@@ -388,6 +388,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [sidebarWidth, setSidebarWidth] = useState<number>(initialPrefs.sidebarWidth ?? 272);
   const [draggingSidebar, setDraggingSidebar] = useState<boolean>(false);
+  const [draggingSidebarFile, setDraggingSidebarFile] = useState<DraggingSidebarFile | null>(null);
   const [syncScroll, setSyncScroll] = useState<boolean>(initialPrefs.syncScroll ?? true);
   const [outlineOpen, setOutlineOpen] = useState<boolean>(initialPrefs.outlineOpen ?? false);
   const [backlinksOpen, setBacklinksOpen] = useState<boolean>(initialPrefs.backlinksOpen ?? false);
@@ -447,6 +448,14 @@ export default function App() {
   );
   const activePaneIndexRef = useRef<number>(activePaneIndex);
   activePaneIndexRef.current = activePaneIndex;
+  const paneLayoutRef = useRef<PaneLayout>(paneLayout);
+  paneLayoutRef.current = paneLayout;
+
+  useEffect(() => {
+    const clearDrag = () => setDraggingSidebarFile(null);
+    window.addEventListener('dragend', clearDrag);
+    return () => window.removeEventListener('dragend', clearDrag);
+  }, []);
   const getActiveEditor = useCallback(
     () => paneEditorRefs[activePaneIndexRef.current]?.current ?? null,
     [paneEditorRefs]
@@ -730,6 +739,35 @@ export default function App() {
   const openFile = useCallback(
     (fileId: string) => {
       openFileInPane(activePaneIndexRef.current, fileId);
+    },
+    [openFileInPane]
+  );
+
+  const handleDropFileToSplit = useCallback(
+    (fileId: string, layout: PaneLayout, targetPaneIndex: number) => {
+      if (layout === paneLayoutRef.current) {
+        openFileInPane(targetPaneIndex, fileId);
+        return;
+      }
+
+      if (layout === 'vertical' || layout === 'horizontal') {
+        setPaneFileIds((prev) => {
+          const next = [...prev];
+          const existing = prev[activePaneIndexRef.current] ?? prev[0] ?? null;
+          const otherIdx = targetPaneIndex === 0 ? 1 : 0;
+          next[otherIdx] = existing;
+          next[targetPaneIndex] = fileId;
+          return next;
+        });
+        setPaneLayout(layout);
+        setActivePaneIndex(targetPaneIndex);
+        setCursorPos(0);
+        setMindmapOpen(false);
+        setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
+        return;
+      }
+
+      openFileInPane(targetPaneIndex, fileId);
     },
     [openFileInPane]
   );
@@ -3361,6 +3399,8 @@ export default function App() {
               onChangeSortMode={setSortMode}
               onSelectFile={openFile}
               onOpenInSplitPane={handleOpenInSplitPane}
+              onFileDragStart={setDraggingSidebarFile}
+              onFileDragEnd={() => setDraggingSidebarFile(null)}
               onCreateNode={handleCreateNode}
               onRenameNode={handleRenameNode}
               onMoveNode={handleMoveNode}
@@ -3516,6 +3556,9 @@ export default function App() {
                 onLinkUnlinkedMention={handleLinkUnlinkedMention}
                 isElectron={storageSource === 'electron'}
                 pdfDiskRevisions={pdfDiskRevisions}
+                draggingSidebarFile={draggingSidebarFile}
+                onDropFileToSplit={handleDropFileToSplit}
+                onClearSidebarDrag={() => setDraggingSidebarFile(null)}
                 onPdfBytesChanged={handlePdfBytesChanged}
                 onPdfStatsChange={handlePdfStatsChange}
                 onNotify={handlePdfNotify}

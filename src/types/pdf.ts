@@ -88,6 +88,12 @@ export type PdfAnnotationMutation =
 export interface PdfPageDimensions {
   width: number;
   height: number;
+  /** 6-element PDF.js scale=1 viewport transform matrix mapping PDF user-space to viewport px */
+  transform?: number[];
+  /** Page rotation in degrees (0, 90, 180, 270) */
+  rotation?: number;
+  /** Effective page viewBox [x0, y0, x1, y1] (CropBox / MediaBox) */
+  viewBox?: [number, number, number, number];
 }
 
 export interface PdfDocumentStats {

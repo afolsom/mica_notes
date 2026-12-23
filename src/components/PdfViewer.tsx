@@ -40,7 +40,10 @@ import {
   extractQuotedTextForPageAnnotations,
   formatAnnotationTimestamp,
   formatPdfDate,
+  getAnnotationAnchorPercent,
+  pdfBoxToViewportPercent,
   pdfjsLib,
+  pdfPointToViewportPercent,
   quadPointsToBoxes,
   rgbTupleToHex,
   scanAutoPdfOutline,
@@ -77,8 +80,7 @@ const EMPTY_ANNOTATIONS: PdfAnnotationItem[] = [];
 interface PdfPageViewProps {
   pdfDoc: pdfjsLib.PDFDocumentProxy;
   pageNumber: number;
-  baseWidth: number;
-  baseHeight: number;
+  pageDims: PdfPageDimensions;
   scale: number;
   isNearViewport: boolean;
   annotations: PdfAnnotationItem[];
@@ -86,21 +88,52 @@ interface PdfPageViewProps {
   flashedAnnotId: string | null;
   highlightToolActive: boolean;
   onRegisterEl: (pageNumber: number, el: HTMLDivElement | null) => void;
+  onPageDimsResolved: (pageNumber: number, dims: PdfPageDimensions) => void;
   onSelectAnnotation: (annot: PdfAnnotationItem) => void;
   onTextSelectionEnd: (
     pageNumber: number,
-    pageEl: HTMLDivElement,
+    surfaceEl: HTMLDivElement,
+    textLayerEl: HTMLDivElement | null,
     viewport: pdfjsLib.PageViewport
   ) => void;
   onStickyNoteClick?: (pageNumber: number, pdfX: number, pdfY: number) => void;
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, '\\$&');
+}
+
+function dimsFromViewport(vp: pdfjsLib.PageViewport): PdfPageDimensions {
+  const vb = vp.viewBox;
+  return {
+    width: vp.width,
+    height: vp.height,
+    transform: Array.from(vp.transform),
+    rotation: vp.rotation,
+    viewBox: vb && vb.length >= 4 ? [vb[0], vb[1], vb[2], vb[3]] : undefined,
+  };
+}
+
+function areDimsDifferent(a: PdfPageDimensions, b: PdfPageDimensions): boolean {
+  if (Math.abs(a.width - b.width) > 0.5 || Math.abs(a.height - b.height) > 0.5) return true;
+  if ((a.rotation ?? 0) !== (b.rotation ?? 0)) return true;
+  const ta = a.transform;
+  const tb = b.transform;
+  if (!ta || !tb || ta.length !== 6 || tb.length !== 6) return ta !== tb;
+  for (let i = 0; i < 6; i++) {
+    if (Math.abs(ta[i] - tb[i]) > 0.01) return true;
+  }
+  return false;
 }
 
 const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
   ({
     pdfDoc,
     pageNumber,
-    baseWidth,
-    baseHeight,
+    pageDims,
     scale,
     isNearViewport,
     annotations,
@@ -108,18 +141,27 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
     flashedAnnotId,
     highlightToolActive,
     onRegisterEl,
+    onPageDimsResolved,
     onSelectAnnotation,
     onTextSelectionEnd,
     onStickyNoteClick,
   }) => {
     const pageWrapperRef = useRef<HTMLDivElement | null>(null);
+    const surfaceRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const textLayerRef = useRef<HTMLDivElement | null>(null);
     const viewportRef = useRef<pdfjsLib.PageViewport | null>(null);
+    const [resolvedBaseDims, setResolvedBaseDims] = useState<PdfPageDimensions | null>(null);
     const [renderStatus, setRenderStatus] = useState<'idle' | 'rendering' | 'ready'>('idle');
 
-    const cssWidth = Math.round(baseWidth * scale);
-    const cssHeight = Math.round(baseHeight * scale);
+    // Reset per-page resolved dims when a different PDF document is loaded
+    useEffect(() => {
+      setResolvedBaseDims(null);
+    }, [pdfDoc, pageNumber]);
+
+    const effectiveDims = resolvedBaseDims ?? pageDims;
+    const cssWidth = effectiveDims.width * scale;
+    const cssHeight = effectiveDims.height * scale;
 
     useEffect(() => {
       onRegisterEl(pageNumber, pageWrapperRef.current);
@@ -152,6 +194,15 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
           const page = await pdfDoc.getPage(pageNumber);
           if (cancelled) return;
 
+          const baseViewport = page.getViewport({ scale: 1 });
+          const nextBaseDims = dimsFromViewport(baseViewport);
+          setResolvedBaseDims((prev) =>
+            prev && !areDimsDifferent(prev, nextBaseDims) ? prev : nextBaseDims
+          );
+          if (areDimsDifferent(pageDims, nextBaseDims)) {
+            onPageDimsResolved(pageNumber, nextBaseDims);
+          }
+
           const viewport = page.getViewport({ scale });
           viewportRef.current = viewport;
 
@@ -181,6 +232,9 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
           if (textContainer) {
             textContainer.innerHTML = '';
             textContainer.style.setProperty('--total-scale-factor', String(viewport.scale));
+            textContainer.style.setProperty('--user-unit', '1');
+            textContainer.style.setProperty('--scale-round-x', '0.01px');
+            textContainer.style.setProperty('--scale-round-y', '0.01px');
             const textContent = await page.getTextContent();
             if (cancelled) return;
 
@@ -217,25 +271,32 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
           // ignore
         }
       };
-    }, [pdfDoc, pageNumber, scale, isNearViewport]);
+    }, [pdfDoc, pageNumber, scale, isNearViewport, onPageDimsResolved]);
 
     const handleMouseUp = useCallback(() => {
-      if (!pageWrapperRef.current || !viewportRef.current) return;
+      if (!surfaceRef.current || !viewportRef.current) return;
       // Delay a tick so browser finishes updating Selection range
       requestAnimationFrame(() => {
-        if (!pageWrapperRef.current || !viewportRef.current) return;
-        onTextSelectionEnd(pageNumber, pageWrapperRef.current, viewportRef.current);
+        if (!surfaceRef.current || !viewportRef.current) return;
+        onTextSelectionEnd(
+          pageNumber,
+          surfaceRef.current,
+          textLayerRef.current,
+          viewportRef.current
+        );
       });
     }, [onTextSelectionEnd, pageNumber]);
 
     const handlePageClick = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
-        if (!viewportRef.current || !pageWrapperRef.current) return;
-        const rect = pageWrapperRef.current.getBoundingClientRect();
-        const [pdfX, pdfY] = viewportRef.current.convertToPdfPoint(
-          e.clientX - rect.left,
-          e.clientY - rect.top
-        );
+        const surface = surfaceRef.current;
+        const viewport = viewportRef.current;
+        if (!viewport || !surface) return;
+        const rect = surface.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+        const vx = ((e.clientX - rect.left) * viewport.width) / rect.width;
+        const vy = ((e.clientY - rect.top) * viewport.height) / rect.height;
+        const [pdfX, pdfY] = viewport.convertToPdfPoint(vx, vy);
 
         if (e.altKey && onStickyNoteClick) {
           onStickyNoteClick(pageNumber, pdfX, pdfY);
@@ -245,7 +306,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
 
-        // Hit-test non-sticky-note annotations so text layer stays completely unobstructed for drag-selection
+        // Hit-test non-sticky-note annotations so text layer stays unobstructed for drag-selection
         for (let i = annotations.length - 1; i >= 0; i--) {
           const annot = annotations[i];
           if (annot.subtype === 'Text') continue;
@@ -275,70 +336,44 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
         style={{ width: `${cssWidth}px`, height: `${cssHeight}px` }}
         onMouseUp={handleMouseUp}
         onClick={handlePageClick}
-        className={`relative mx-auto bg-white shadow-[0_2px_12px_rgba(0,0,0,0.08)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.42)] border border-black/[0.08] dark:border-white/[0.1] select-text shrink-0 ${
+        className={`relative mx-auto bg-white shadow-[0_2px_12px_rgba(0,0,0,0.08)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.42)] ring-1 ring-black/[0.08] dark:ring-white/[0.1] select-text shrink-0 ${
           highlightToolActive ? 'cursor-text' : ''
         }`}
       >
         {isNearViewport ? (
-          <>
+          <div ref={surfaceRef} className="relative w-full h-full overflow-hidden isolate">
             <canvas
               ref={canvasRef}
               className="block w-full h-full pointer-events-none select-none"
             />
 
-            {/* Annotation Highlight Overlay (below text layer for effortless re-selection, clickable via buttons/rects) */}
-            <div className="absolute inset-0 pointer-events-none z-[1]">
+            {/* Highlight marks layer (intentionally without z-index/isolation so mix-blend-mode multiplies directly onto the PDF canvas) */}
+            <div className="absolute inset-0 pointer-events-none">
               {annotations.map((annot) => {
+                if (annot.subtype === 'Text') return null;
                 const isSelected = selectedAnnotId === annot.id;
                 const isFlashed = flashedAnnotId === annot.id;
-
-                if (annot.subtype === 'Text') {
-                  const leftPct = (annot.rect[0] / baseWidth) * 100;
-                  const topPct = ((baseHeight - annot.rect[3]) / baseHeight) * 100;
-                  return (
-                    <button
-                      key={annot.id}
-                      type="button"
-                      title={annot.contents || 'Text comment'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectAnnotation(annot);
-                      }}
-                      style={{
-                        left: `${Math.max(1, Math.min(96, leftPct))}%`,
-                        top: `${Math.max(1, Math.min(96, topPct))}%`,
-                        backgroundColor: annot.hexColor,
-                      }}
-                      className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center shadow-sm border border-black/20 text-[#1A1A1A] cursor-pointer transition-transform hover:scale-110 z-20 ${
-                        isSelected ? 'ring-2 ring-[#0067C0] scale-110' : ''
-                      } ${isFlashed ? 'mica-pdf-annot-flash' : ''}`}
-                    >
-                      <StickyNote className="w-3 h-3" />
-                    </button>
-                  );
-                }
-
                 const boxes = quadPointsToBoxes(annot.quadPoints, annot.rect);
+
                 return (
                   <React.Fragment key={annot.id}>
                     {boxes.map((box, bIdx) => {
-                      const leftPct = (box.x1 / baseWidth) * 100;
-                      const widthPct = ((box.x2 - box.x1) / baseWidth) * 100;
-                      const topPct = ((baseHeight - box.y2) / baseHeight) * 100;
-                      const heightPct = ((box.y2 - box.y1) / baseHeight) * 100;
-
-                      const isUnderline = annot.subtype === 'Underline' || annot.subtype === 'Squiggly';
+                      const pct = pdfBoxToViewportPercent(box, effectiveDims);
+                      const isUnderline =
+                        annot.subtype === 'Underline' || annot.subtype === 'Squiggly';
                       const isStrike = annot.subtype === 'StrikeOut';
 
                       return (
                         <div
                           key={`${annot.id}_${bIdx}`}
+                          data-annot-id={bIdx === 0 ? annot.id : undefined}
                           style={{
-                            left: `${leftPct}%`,
-                            top: `${topPct}%`,
-                            width: `${widthPct}%`,
-                            height: `${heightPct}%`,
-                            backgroundColor: isUnderline || isStrike ? 'transparent' : annot.hexColor,
+                            left: `${pct.leftPct}%`,
+                            top: `${pct.topPct}%`,
+                            width: `${pct.widthPct}%`,
+                            height: `${pct.heightPct}%`,
+                            backgroundColor:
+                              isUnderline || isStrike ? 'transparent' : annot.hexColor,
                             opacity: isUnderline || isStrike ? 1 : isSelected ? 0.56 : 0.42,
                             borderBottom: isUnderline ? `2px solid ${annot.hexColor}` : undefined,
                             mixBlendMode: 'multiply',
@@ -356,41 +391,86 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(
                         </div>
                       );
                     })}
-                    {/* Small margin comment badge when annotation carries a comment */}
-                    {annot.contents.trim().length > 0 && boxes[0] && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectAnnotation(annot);
-                        }}
-                        title={annot.contents}
-                        style={{
-                          top: `${((baseHeight - boxes[0].y2) / baseHeight) * 100}%`,
-                          left: `${Math.min(97.5, ((boxes[0].x2 + 4) / baseWidth) * 100)}%`,
-                          backgroundColor: annot.hexColor,
-                        }}
-                        className={`pointer-events-auto absolute -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center border border-black/15 shadow-xs text-[#1A1A1A] cursor-pointer hover:scale-110 transition-transform z-[4] ${
-                          isSelected ? 'ring-2 ring-[#0067C0]' : ''
-                        }`}
-                      >
-                        <MessageSquare className="w-2.5 h-2.5 fill-current opacity-85" />
-                      </button>
-                    )}
                   </React.Fragment>
                 );
               })}
             </div>
 
-            {/* Transparent selectable text layer */}
+            {/* Transparent selectable text layer (z-[2]) */}
             <div ref={textLayerRef} className="mica-pdf-text-layer" />
+
+            {/* Interactive comment badges & sticky notes layer (z-[3], above text layer so always clickable) */}
+            <div className="absolute inset-0 pointer-events-none z-[3]">
+              {annotations.map((annot) => {
+                const isSelected = selectedAnnotId === annot.id;
+                const isFlashed = flashedAnnotId === annot.id;
+
+                if (annot.subtype === 'Text') {
+                  const cx = (annot.rect[0] + annot.rect[2]) / 2;
+                  const cy = (annot.rect[1] + annot.rect[3]) / 2;
+                  const pt = pdfPointToViewportPercent(cx, cy, effectiveDims);
+                  return (
+                    <button
+                      key={`pin_${annot.id}`}
+                      data-annot-id={annot.id}
+                      type="button"
+                      title={annot.contents || 'Text comment'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectAnnotation(annot);
+                      }}
+                      style={{
+                        left: `${Math.max(1.5, Math.min(98.5, pt.leftPct))}%`,
+                        top: `${Math.max(1.5, Math.min(98.5, pt.topPct))}%`,
+                        backgroundColor: annot.hexColor,
+                      }}
+                      className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center shadow-sm border border-black/20 text-[#1A1A1A] cursor-pointer transition-transform hover:scale-110 ${
+                        isSelected ? 'ring-2 ring-[#0067C0] scale-110' : ''
+                      } ${isFlashed ? 'mica-pdf-annot-flash' : ''}`}
+                    >
+                      <StickyNote className="w-3 h-3" />
+                    </button>
+                  );
+                }
+
+                if (annot.contents.trim().length === 0) return null;
+                const boxes = quadPointsToBoxes(annot.quadPoints, annot.rect);
+                const anchorBox = boxes[0];
+                if (!anchorBox) return null;
+                const pct = pdfBoxToViewportPercent(anchorBox, effectiveDims);
+                const badgeTopPct = pct.topPct + pct.heightPct / 2;
+                const badgeLeftPct = Math.min(97.5, pct.leftPct + pct.widthPct + 0.55);
+
+                return (
+                  <button
+                    key={`badge_${annot.id}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectAnnotation(annot);
+                    }}
+                    title={annot.contents}
+                    style={{
+                      top: `${Math.max(1.5, Math.min(98.5, badgeTopPct))}%`,
+                      left: `${Math.max(1.5, badgeLeftPct)}%`,
+                      backgroundColor: annot.hexColor,
+                    }}
+                    className={`pointer-events-auto absolute -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center border border-black/15 shadow-xs text-[#1A1A1A] cursor-pointer hover:scale-110 transition-transform ${
+                      isSelected ? 'ring-2 ring-[#0067C0]' : ''
+                    } ${isFlashed ? 'mica-pdf-annot-flash' : ''}`}
+                  >
+                    <MessageSquare className="w-2.5 h-2.5 fill-current opacity-85" />
+                  </button>
+                );
+              })}
+            </div>
 
             {renderStatus === 'rendering' && (
               <div className="absolute top-2 right-2 pointer-events-none z-10 text-[#8A8A8A]">
                 <Loader2 className="w-3.5 h-3.5 animate-spin opacity-60" />
               </div>
             )}
-          </>
+          </div>
         ) : (
           <div className="w-full h-full flex items-center justify-center text-[12px] text-[#9A9A9A] tabular-nums select-none">
             Page {pageNumber}
@@ -557,6 +637,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const extractedPagesRef = useRef<Set<number>>(new Set());
   const flashTimerRef = useRef<number | null>(null);
   const scrollTimerRef = useRef<number | null>(null);
+  const focusRefineTimerRef = useRef<number | null>(null);
+  const focusRafRef = useRef<number | null>(null);
+  const pendingFocusAnnotRef = useRef<PdfAnnotationItem | null>(null);
   const mutationQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   // Latest-value refs prevent unnecessary reloads, listener re-binds, and stale mutation races
@@ -568,6 +651,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   pendingSelectionRef.current = pendingSelection;
   const annotationsRef = useRef(annotations);
   annotationsRef.current = annotations;
+  const pageDimsRef = useRef(pageDims);
+  pageDimsRef.current = pageDims;
   const numPagesRef = useRef(numPages);
   numPagesRef.current = numPages;
   const onStatsChangeRef = useRef(onStatsChange);
@@ -588,6 +673,14 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         window.clearTimeout(scrollTimerRef.current);
         scrollTimerRef.current = null;
       }
+      if (focusRefineTimerRef.current !== null) {
+        window.clearTimeout(focusRefineTimerRef.current);
+        focusRefineTimerRef.current = null;
+      }
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
     };
   }, []);
 
@@ -605,6 +698,17 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     } else {
       pageElsRef.current.delete(pageNumber);
     }
+  }, []);
+
+  const handlePageDimsResolved = useCallback((pageNumber: number, dims: PdfPageDimensions) => {
+    setPageDims((prev) => {
+      const idx = pageNumber - 1;
+      if (idx < 0 || idx >= prev.length) return prev;
+      if (!areDimsDifferent(prev[idx], dims)) return prev;
+      const next = [...prev];
+      next[idx] = dims;
+      return next;
+    });
   }, []);
 
   // Load PDF binary + pdfjs proxy + embedded Folio annotations + outline
@@ -659,10 +763,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         // Fetch page 1 dimensions immediately, and quickly fill the rest (assume uniform if > 40 pages to stay instant, refine in background)
         const p1 = await loadedDoc.getPage(1);
         const vp1 = p1.getViewport({ scale: 1 });
-        const initialDims: PdfPageDimensions[] = Array.from({ length: total }, () => ({
-          width: vp1.width,
-          height: vp1.height,
-        }));
+        const p1Dims = dimsFromViewport(vp1);
+        const initialDims: PdfPageDimensions[] = Array.from({ length: total }, () => p1Dims);
 
         // Read embedded PDF/Folio annotations losslessly with pdf-lib
         const parsedAnnots = await extractPdfAnnotationsFromBytes(bytes);
@@ -713,16 +815,17 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           setScanningOutline(false);
         }
 
-        // Refine exact page dimensions in background if multi-size PDF (only check first 30 + sample)
+        // Refine exact page dimensions/rotations/transforms in background for smaller multi-size PDFs
+        // (larger PDFs also refine each page lazily when rendered in PdfPageView)
         if (total > 1 && total <= 60) {
           const updatedDims = [...initialDims];
           let changed = false;
           for (let i = 2; i <= total; i++) {
             if (cancelled) return;
             const pg = await loadedDoc.getPage(i);
-            const vp = pg.getViewport({ scale: 1 });
-            if (Math.abs(vp.width - vp1.width) > 1 || Math.abs(vp.height - vp1.height) > 1) {
-              updatedDims[i - 1] = { width: vp.width, height: vp.height };
+            const vpDims = dimsFromViewport(pg.getViewport({ scale: 1 }));
+            if (areDimsDifferent(vpDims, p1Dims)) {
+              updatedDims[i - 1] = vpDims;
               changed = true;
             }
           }
@@ -857,7 +960,80 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     };
   }, [numPages]);
 
-  // Jump smoothly to any 1-based page and optionally pulse/focus a specific annotation
+  // Compute exact scroll offsets inside scrollContainerRef targeting either the rendered
+  // [data-annot-id] DOM element or its transformed viewport percentage on the page.
+  const scrollToPageTarget = useCallback(
+    (
+      targetPage: number,
+      focusAnnot?: PdfAnnotationItem,
+      behavior: ScrollBehavior = 'smooth'
+    ): boolean => {
+      const container = scrollContainerRef.current;
+      const pageEl = pageElsRef.current.get(targetPage);
+      if (!container || !pageEl) return false;
+
+      const cRect = container.getBoundingClientRect();
+      if (!focusAnnot) {
+        const pRect = pageEl.getBoundingClientRect();
+        const top = Math.max(0, container.scrollTop + (pRect.top - cRect.top) - 16);
+        container.scrollTo({ top, behavior });
+        return true;
+      }
+
+      const annotEl = pageEl.querySelector(
+        `[data-annot-id="${escapeAttrValue(focusAnnot.id)}"]`
+      ) as HTMLElement | null;
+
+      let targetCenterY: number;
+      let targetCenterX: number;
+      let targetLeft: number;
+      let targetRight: number;
+
+      if (annotEl) {
+        const aRect = annotEl.getBoundingClientRect();
+        targetCenterY = container.scrollTop + (aRect.top - cRect.top) + aRect.height / 2;
+        targetCenterX = container.scrollLeft + (aRect.left - cRect.left) + aRect.width / 2;
+        targetLeft = container.scrollLeft + (aRect.left - cRect.left);
+        targetRight = targetLeft + aRect.width;
+      } else {
+        const pRect = pageEl.getBoundingClientRect();
+        const dims = pageDimsRef.current[targetPage - 1];
+        const pct = dims
+          ? getAnnotationAnchorPercent(focusAnnot, dims)
+          : { leftPct: 50, topPct: 0, widthPct: 0, heightPct: 0 };
+        const relTop = (pct.topPct / 100) * pRect.height;
+        const relH = (pct.heightPct / 100) * pRect.height;
+        const relLeft = (pct.leftPct / 100) * pRect.width;
+        const relW = (pct.widthPct / 100) * pRect.width;
+
+        targetCenterY = container.scrollTop + (pRect.top - cRect.top) + relTop + relH / 2;
+        targetLeft = container.scrollLeft + (pRect.left - cRect.left) + relLeft;
+        targetRight = targetLeft + relW;
+        targetCenterX = targetLeft + relW / 2;
+      }
+
+      const desiredTop = Math.max(0, targetCenterY - container.clientHeight * 0.32);
+      const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+      let desiredLeft = container.scrollLeft;
+
+      if (maxLeft > 1) {
+        const padX = Math.min(48, container.clientWidth * 0.12);
+        const visibleLeft = container.scrollLeft + padX;
+        const visibleRight = container.scrollLeft + container.clientWidth - padX;
+        if (targetLeft < visibleLeft || targetRight > visibleRight) {
+          desiredLeft = Math.max(0, Math.min(maxLeft, targetCenterX - container.clientWidth / 2));
+        }
+      } else {
+        desiredLeft = 0;
+      }
+
+      container.scrollTo({ top: desiredTop, left: desiredLeft, behavior });
+      return Boolean(annotEl);
+    },
+    []
+  );
+
+  // Jump smoothly to any 1-based page and optionally scroll directly to and pulse a specific annotation
   const jumpToPage = useCallback(
     (targetPage: number, focusAnnot?: PdfAnnotationItem) => {
       const clamped = Math.max(1, Math.min(numPages || 1, Math.round(targetPage)));
@@ -866,32 +1042,30 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       setPageInput(String(clamped));
       setNearPages((prev) => {
         const next = new Set(prev);
-        for (let p = Math.max(1, clamped - 2); p <= Math.min(numPages || clamped, clamped + 2); p++) {
+        for (
+          let p = Math.max(1, clamped - 2);
+          p <= Math.min(numPages || clamped, clamped + 2);
+          p++
+        ) {
           next.add(p);
         }
         return next;
       });
 
-      const el = pageElsRef.current.get(clamped);
-      const container = scrollContainerRef.current;
-      if (el && container) {
-        programmaticScrollRef.current = true;
-        let offsetTop = el.offsetTop - 16;
-        if (focusAnnot && pageDims[clamped - 1]) {
-          const baseH = pageDims[clamped - 1].height;
-          const yFrac = Math.max(0, Math.min(1, (baseH - focusAnnot.rect[3]) / baseH));
-          const targetInPage = el.offsetHeight * yFrac;
-          offsetTop = Math.max(0, el.offsetTop + targetInPage - container.clientHeight * 0.3);
-        }
-        container.scrollTo({ top: offsetTop, behavior: 'smooth' });
-        if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = window.setTimeout(() => {
-          scrollTimerRef.current = null;
-          programmaticScrollRef.current = false;
-        }, 550);
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+      if (focusRefineTimerRef.current !== null) {
+        window.clearTimeout(focusRefineTimerRef.current);
+        focusRefineTimerRef.current = null;
       }
 
+      programmaticScrollRef.current = true;
+      const hitDom = scrollToPageTarget(clamped, focusAnnot, 'smooth');
+
       if (focusAnnot) {
+        pendingFocusAnnotRef.current = focusAnnot;
         setSelectedAnnotId(focusAnnot.id);
         setFlashedAnnotId(focusAnnot.id);
         if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
@@ -899,10 +1073,54 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           flashTimerRef.current = null;
           setFlashedAnnotId(null);
         }, 2000);
+
+        // If the page overlay wasn't mounted yet when scrolling started, refine directly onto
+        // [data-annot-id] once React renders the page overlay so we always land squarely on the text.
+        if (!hitDom) {
+          let attempts = 0;
+          const tryRefine = () => {
+            attempts += 1;
+            const found = scrollToPageTarget(clamped, focusAnnot, 'auto');
+            if (!found && attempts < 14) {
+              focusRefineTimerRef.current = window.setTimeout(tryRefine, 60);
+            } else {
+              focusRefineTimerRef.current = null;
+              pendingFocusAnnotRef.current = null;
+            }
+          };
+          focusRefineTimerRef.current = window.setTimeout(tryRefine, 80);
+        } else {
+          // One gentle post-smooth check keeps alignment exact if the container resized mid-scroll
+          focusRefineTimerRef.current = window.setTimeout(() => {
+            focusRefineTimerRef.current = null;
+            scrollToPageTarget(clamped, focusAnnot, 'auto');
+            pendingFocusAnnotRef.current = null;
+          }, 380);
+        }
+      } else {
+        pendingFocusAnnotRef.current = null;
       }
+
+      if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = window.setTimeout(() => {
+        scrollTimerRef.current = null;
+        programmaticScrollRef.current = false;
+      }, 650);
     },
-    [numPages, pageDims]
+    [numPages, scrollToPageTarget]
   );
+
+  // When a newly created highlight/comment opens the right rail (triggering fit-width rescale),
+  // keep the viewport anchored right on that highlighted passage instead of drifting away.
+  useEffect(() => {
+    const annot = pendingFocusAnnotRef.current;
+    if (!annot) return;
+    if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      scrollToPageTarget(annot.pageNumber, annot, 'auto');
+    });
+  }, [scale, showRightRail, scrollToPageTarget]);
 
   // Serialize annotation mutations to prevent lost/overwritten edits on rapid interactions
   const persistMutations = useCallback(
@@ -963,13 +1181,18 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
   // Capture text selection inside a page's TextLayer
   const handleTextSelectionEnd = useCallback(
-    (pageNumber: number, pageEl: HTMLDivElement, viewport: pdfjsLib.PageViewport) => {
+    (
+      pageNumber: number,
+      surfaceEl: HTMLDivElement,
+      textLayerEl: HTMLDivElement | null,
+      viewport: pdfjsLib.PageViewport
+    ) => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.toString().trim()) {
         setPendingSelection(null);
         return;
       }
-      const result = buildQuadsFromSelection(sel, pageEl, viewport);
+      const result = buildQuadsFromSelection(sel, surfaceEl, viewport, textLayerEl);
       if (!result || result.quadPoints.length === 0) {
         setPendingSelection(null);
         return;
@@ -1043,6 +1266,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       );
 
       if (ok) {
+        pendingFocusAnnotRef.current = newAnnot;
         setSelectedAnnotId(newAnnot.id);
         setShowRightRail(true);
         setRightTab('page');
@@ -1050,6 +1274,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           setEditingAnnotId(newAnnot.id);
           setDraftComment('');
         }
+        window.setTimeout(() => {
+          pendingFocusAnnotRef.current = null;
+        }, 500);
       }
     },
     [pendingSelection, persistMutations]
@@ -1100,11 +1327,15 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       );
 
       if (ok) {
+        pendingFocusAnnotRef.current = newAnnot;
         setSelectedAnnotId(newAnnot.id);
         setShowRightRail(true);
         setRightTab('page');
         setEditingAnnotId(newAnnot.id);
         setDraftComment('');
+        window.setTimeout(() => {
+          pendingFocusAnnotRef.current = null;
+        }, 500);
       }
     },
     [activeColor, persistMutations]
@@ -1191,7 +1422,23 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     onNotifyRef.current?.('Copied highlighted text', undefined, 'info');
   }, []);
 
-  // Derived annotation collections
+  // Derived annotation collections (sorted in visual reading order using page viewport transforms)
+  const compareAnnotsInPage = useCallback(
+    (a: PdfAnnotationItem, b: PdfAnnotationItem): number => {
+      const dims = pageDims[a.pageNumber - 1];
+      if (!dims) {
+        return b.rect[3] - a.rect[3] || a.rect[0] - b.rect[0];
+      }
+      const pa = getAnnotationAnchorPercent(a, dims);
+      const pb = getAnnotationAnchorPercent(b, dims);
+      if (Math.abs(pa.topPct - pb.topPct) > 0.35) {
+        return pa.topPct - pb.topPct;
+      }
+      return pa.leftPct - pb.leftPct;
+    },
+    [pageDims]
+  );
+
   const annotationsByPage = useMemo(() => {
     const map = new Map<number, PdfAnnotationItem[]>();
     for (const a of annotations) {
@@ -1199,12 +1446,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       list.push(a);
       map.set(a.pageNumber, list);
     }
-    // Sort top-to-bottom within each page
     for (const list of map.values()) {
-      list.sort((a, b) => b.rect[3] - a.rect[3] || a.rect[0] - b.rect[0]);
+      list.sort(compareAnnotsInPage);
     }
     return map;
-  }, [annotations]);
+  }, [annotations, compareAnnotsInPage]);
 
   const activePageAnnotations = useMemo(
     () => annotationsByPage.get(currentPage) ?? EMPTY_ANNOTATIONS,
@@ -1226,8 +1472,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     return [...annotations]
       .sort((a, b) => {
         if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
-        if (b.rect[3] !== a.rect[3]) return b.rect[3] - a.rect[3];
-        return a.rect[0] - b.rect[0];
+        return compareAnnotsInPage(a, b);
       })
       .filter((a) => {
         if (onlyWithComments && !a.contents.trim()) return false;
@@ -1239,7 +1484,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           `page ${a.pageNumber}`.includes(q)
         );
       });
-  }, [annotations, annotSearch, onlyWithComments]);
+  }, [annotations, annotSearch, onlyWithComments, compareAnnotsInPage]);
 
   const totalCommentsCount = useMemo(
     () => annotations.filter((a) => a.contents.trim().length > 0).length,
@@ -1791,7 +2036,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         >
           <div
             ref={contentWrapperRef}
-            className="relative py-5 px-3 sm:px-6 flex flex-col items-center gap-4 min-w-max"
+            className="relative py-5 px-3 sm:px-6 flex flex-col items-center gap-4 min-w-full w-max"
           >
             {/* Floating Text Selection Highlight & Comment Toolbar */}
             {pendingSelection && (
@@ -1853,8 +2098,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
                   key={pgNum}
                   pdfDoc={pdfDoc}
                   pageNumber={pgNum}
-                  baseWidth={dims.width}
-                  baseHeight={dims.height}
+                  pageDims={dims}
                   scale={scale}
                   isNearViewport={nearPages.has(pgNum)}
                   annotations={annotationsByPage.get(pgNum) ?? EMPTY_ANNOTATIONS}
@@ -1862,6 +2106,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
                   flashedAnnotId={flashedAnnotPage === pgNum ? flashedAnnotId : null}
                   highlightToolActive={highlightToolActive}
                   onRegisterEl={registerPageEl}
+                  onPageDimsResolved={handlePageDimsResolved}
                   onSelectAnnotation={handleSelectAnnotationFromPage}
                   onTextSelectionEnd={handleTextSelectionEnd}
                   onStickyNoteClick={handleCreateStickyNote}

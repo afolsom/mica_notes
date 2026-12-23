@@ -16,6 +16,7 @@ import {
   PdfAnnotationMutation,
   PdfAnnotationSubtype,
   PdfOutlineEntry,
+  PdfPageDimensions,
 } from '../types/pdf';
 
 // Configure Vite-bundled pdf.js worker once
@@ -192,6 +193,85 @@ export function quadPointsToBoxes(
     });
   }
   return boxes;
+}
+
+/**
+ * Applies a 6-element PDF.js affine transform matrix [a, b, c, d, e, f] to a point.
+ */
+function applyAffineTransform(x: number, y: number, m: number[]): [number, number] {
+  return [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+}
+
+/**
+ * Converts a single PDF user-space point into viewport percentage coordinates (0..100),
+ * accurately accounting for CropBox/MediaBox origin, UserUnit, and page rotation.
+ */
+export function pdfPointToViewportPercent(
+  x: number,
+  y: number,
+  dims: PdfPageDimensions
+): { leftPct: number; topPct: number } {
+  const width = dims.width || 1;
+  const height = dims.height || 1;
+  if (dims.transform && dims.transform.length === 6) {
+    const [vx, vy] = applyAffineTransform(x, y, dims.transform);
+    return {
+      leftPct: (vx / width) * 100,
+      topPct: (vy / height) * 100,
+    };
+  }
+  return {
+    leftPct: (x / width) * 100,
+    topPct: ((height - y) / height) * 100,
+  };
+}
+
+/**
+ * Converts a PDF user-space box [x1, y1, x2, y2] into viewport percentage rect
+ * by transforming all 4 corners (exact under 0/90/180/270 deg rotations and cropped pages).
+ */
+export function pdfBoxToViewportPercent(
+  box: { x1: number; y1: number; x2: number; y2: number },
+  dims: PdfPageDimensions
+): { leftPct: number; topPct: number; widthPct: number; heightPct: number } {
+  const p1 = pdfPointToViewportPercent(box.x1, box.y1, dims);
+  const p2 = pdfPointToViewportPercent(box.x2, box.y1, dims);
+  const p3 = pdfPointToViewportPercent(box.x1, box.y2, dims);
+  const p4 = pdfPointToViewportPercent(box.x2, box.y2, dims);
+
+  const leftPct = Math.min(p1.leftPct, p2.leftPct, p3.leftPct, p4.leftPct);
+  const rightPct = Math.max(p1.leftPct, p2.leftPct, p3.leftPct, p4.leftPct);
+  const topPct = Math.min(p1.topPct, p2.topPct, p3.topPct, p4.topPct);
+  const bottomPct = Math.max(p1.topPct, p2.topPct, p3.topPct, p4.topPct);
+
+  return {
+    leftPct,
+    topPct,
+    widthPct: Math.max(0, rightPct - leftPct),
+    heightPct: Math.max(0, bottomPct - topPct),
+  };
+}
+
+/**
+ * Computes the primary viewport percentage rect for an annotation (first highlight quad
+ * or sticky note center point) for scroll-to-selection and reading-order sorting.
+ */
+export function getAnnotationAnchorPercent(
+  annot: Pick<PdfAnnotationItem, 'subtype' | 'quadPoints' | 'rect'>,
+  dims: PdfPageDimensions
+): { leftPct: number; topPct: number; widthPct: number; heightPct: number } {
+  if (annot.subtype === 'Text') {
+    const cx = (annot.rect[0] + annot.rect[2]) / 2;
+    const cy = (annot.rect[1] + annot.rect[3]) / 2;
+    const pt = pdfPointToViewportPercent(cx, cy, dims);
+    return { leftPct: pt.leftPct, topPct: pt.topPct, widthPct: 0, heightPct: 0 };
+  }
+  const boxes = quadPointsToBoxes(annot.quadPoints, annot.rect);
+  const first = boxes[0];
+  if (!first) {
+    return { leftPct: 0, topPct: 0, widthPct: 0, heightPct: 0 };
+  }
+  return pdfBoxToViewportPercent(first, dims);
 }
 
 /**
@@ -492,7 +572,8 @@ export async function applyPdfAnnotationMutations(
 export function buildQuadsFromSelection(
   selection: Selection,
   pageContainer: HTMLElement,
-  viewport: pdfjsLib.PageViewport
+  viewport: pdfjsLib.PageViewport,
+  textLayerEl?: HTMLElement | null
 ): { quadPoints: number[]; rect: [number, number, number, number]; selectedText: string } | null {
   if (selection.rangeCount === 0 || selection.isCollapsed) return null;
 
@@ -500,19 +581,65 @@ export function buildQuadsFromSelection(
   const containerRect = pageContainer.getBoundingClientRect();
   if (containerRect.width === 0 || containerRect.height === 0) return null;
 
-  const rawRects = Array.from(range.getClientRects()).filter(
-    (r) =>
-      r.width > 1 &&
-      r.height > 1 &&
-      r.bottom > containerRect.top &&
-      r.top < containerRect.bottom &&
-      r.right > containerRect.left &&
-      r.left < containerRect.right
-  );
+  const isVisibleOnPage = (r: DOMRect) =>
+    r.width > 0.5 &&
+    r.height > 1 &&
+    r.bottom > containerRect.top &&
+    r.top < containerRect.bottom &&
+    r.right > containerRect.left &&
+    r.left < containerRect.right;
+
+  // Prefer precise client rects from intersecting Text nodes inside the page's TextLayer
+  // so <br>, empty wrappers, or cross-page drag overshoots never shift or inflate highlights.
+  const rawRects: DOMRect[] = [];
+  const pageTextParts: string[] = [];
+
+  if (textLayerEl) {
+    const walker = document.createTreeWalker(textLayerEl, NodeFilter.SHOW_TEXT);
+    const subRange = document.createRange();
+    let node: Node | null = walker.nextNode();
+    while (node) {
+      const parentEl = node.parentElement;
+      if (
+        node.nodeValue &&
+        node.nodeValue.length > 0 &&
+        parentEl &&
+        !parentEl.classList.contains('endOfContent') &&
+        range.intersectsNode(node)
+      ) {
+        const startOffset = node === range.startContainer ? range.startOffset : 0;
+        const endOffset = node === range.endContainer ? range.endOffset : node.nodeValue.length;
+        if (endOffset > startOffset) {
+          const slice = node.nodeValue.slice(startOffset, endOffset);
+          if (slice.trim().length > 0 || rawRects.length > 0) {
+            try {
+              subRange.setStart(node, startOffset);
+              subRange.setEnd(node, endOffset);
+              const rects = Array.from(subRange.getClientRects()).filter(isVisibleOnPage);
+              if (rects.length > 0) {
+                rawRects.push(...rects);
+                pageTextParts.push(slice);
+              }
+            } catch {
+              // ignore detached node race
+            }
+          }
+        }
+      }
+      node = walker.nextNode();
+    }
+  }
+
+  if (rawRects.length === 0) {
+    rawRects.push(...Array.from(range.getClientRects()).filter(isVisibleOnPage));
+  }
 
   if (rawRects.length === 0) return null;
 
-  // Clip each rect to the target page container
+  // Scale DOM pixels into exact viewport pixels so fractional zoom/DPR never shifts coordinates
+  const scaleX = viewport.width / containerRect.width;
+  const scaleY = viewport.height / containerRect.height;
+
   interface LocalRect {
     left: number;
     top: number;
@@ -564,19 +691,26 @@ export function buildQuadsFromSelection(
 
   const quadPoints: number[] = [];
   for (const r of merged) {
-    // Convert CSS px top-left/bottom-right into PDF user-space (bottom-left origin)
-    const [x1, yTop] = viewport.convertToPdfPoint(r.left, r.top);
-    const [x2, yBottom] = viewport.convertToPdfPoint(r.right, r.bottom);
-    const xL = Math.min(x1, x2);
-    const xR = Math.max(x1, x2);
-    const yT = Math.max(yTop, yBottom);
-    const yB = Math.min(yTop, yBottom);
+    // Convert exact viewport px into PDF user-space (handles rotation & CropBox origin)
+    const [x1, yTop] = viewport.convertToPdfPoint(r.left * scaleX, r.top * scaleY);
+    const [x2, yBottom] = viewport.convertToPdfPoint(r.right * scaleX, r.bottom * scaleY);
+    const [x3, y3] = viewport.convertToPdfPoint(r.right * scaleX, r.top * scaleY);
+    const [x4, y4] = viewport.convertToPdfPoint(r.left * scaleX, r.bottom * scaleY);
+    const xL = Math.min(x1, x2, x3, x4);
+    const xR = Math.max(x1, x2, x3, x4);
+    const yT = Math.max(yTop, yBottom, y3, y4);
+    const yB = Math.min(yTop, yBottom, y3, y4);
     // Exact Folio / ISO 32000-1 QuadPoints vertex order: TL, TR, BL, BR
     quadPoints.push(xL, yT, xR, yT, xL, yB, xR, yB);
   }
 
   const rect = computeRectFromQuads(quadPoints);
-  const selectedText = selection.toString().replace(/\s+/g, ' ').trim();
+  const fullSelectionText = selection.toString().replace(/\s+/g, ' ').trim();
+  const pageSelectionText = pageTextParts.join(' ').replace(/\s+/g, ' ').trim();
+  const selectedText =
+    pageSelectionText && pageContainer.contains(range.startContainer) && pageContainer.contains(range.endContainer)
+      ? fullSelectionText
+      : pageSelectionText || fullSelectionText;
   return { quadPoints, rect, selectedText };
 }
 

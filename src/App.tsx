@@ -433,6 +433,7 @@ export default function App() {
   const [labelFocusTick, setLabelFocusTick] = useState<number>(0);
   const [notice, setNotice] = useState<ToastNotice | null>(null);
   const [pdfStatsMap, setPdfStatsMap] = useState<Record<string, PdfDocumentStats>>({});
+  const [pdfDiskRevisions, setPdfDiskRevisions] = useState<Record<string, number>>({});
 
   const historyRef = useRef<Map<string, HistoryEntry>>(new Map());
   const [, forceHistoryTick] = useState(0);
@@ -2843,41 +2844,294 @@ export default function App() {
     }
   }, [applyDesktopWorkspace, mountLocalDirectoryHandle, showNotice]);
 
-  const handleRefreshDisk = useCallback(async () => {
-    if (storageSource === 'electron' && window.micaDesktop) {
-      try {
-        const refreshed = await window.micaDesktop.refreshWorkspace();
-        if (refreshed) {
-          setNodes(refreshed.nodes);
-          setDirtyFileIds(new Set());
-          showNotice(`Refreshed "${refreshed.folderName}" from disk`, 'success');
-        }
-      } catch (err) {
-        showNotice(
-          'Could not refresh local folder',
-          'error',
-          err instanceof Error ? err.message : undefined
-        );
-      }
-      return;
-    }
+  const isRefreshingDiskRef = useRef(false);
+  const lastDiskRefreshAtRef = useRef(0);
+  const wasAwayRef = useRef(false);
+  const lastUserActivityAtRef = useRef(Date.now());
+  const openTabIdsRef = useRef(openTabIds);
+  openTabIdsRef.current = openTabIds;
+  const activeFileIdRef = useRef(activeFileId);
+  activeFileIdRef.current = activeFileId;
 
-    if (!diskRootHandle) return;
-    try {
-      const refreshed = await readLocalDirectoryRecursive(diskRootHandle);
-      setNodes(refreshed);
-      setDirtyFileIds(new Set());
-      showNotice(`Refreshed "${diskRootHandle.name}" from disk`, 'success');
-    } catch (err) {
-      showNotice(
-        'Could not refresh local folder',
-        'error',
-        err instanceof Error ? err.message : undefined
-      );
-    }
-  }, [storageSource, diskRootHandle, showNotice]);
+  const refreshFromDisk = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      const { silent = false } = options;
+      if (isRefreshingDiskRef.current) return;
+
+      const { nodes: currentNodes, dirtyFileIds: curDirty, storageSource: curSource } =
+        latestStateRef.current;
+
+      // Never overwrite active unsaved edits during a background auto-refresh
+      if (silent && (saveTimersRef.current.size > 0 || curDirty.size > 0)) {
+        return;
+      }
+
+      if (curSource !== 'electron' && curSource !== 'disk') return;
+      if (curSource === 'electron' && !window.micaDesktop) return;
+      if (curSource === 'disk' && !diskRootHandle) return;
+
+      isRefreshingDiskRef.current = true;
+      lastDiskRefreshAtRef.current = Date.now();
+
+      try {
+        let refreshedNodes: WorkspaceNode[] = [];
+        let folderName = localFolderName || 'Local folder';
+
+        if (curSource === 'electron' && window.micaDesktop) {
+          const refreshed = await window.micaDesktop.refreshWorkspace();
+          if (!refreshed) return;
+          refreshedNodes = refreshed.nodes;
+          folderName = refreshed.folderName;
+        } else if (curSource === 'disk' && diskRootHandle) {
+          const perm = await queryDirectoryPermission(diskRootHandle, 'readwrite');
+          if (perm !== 'granted') {
+            if (silent) {
+              setPendingRestoreHandle(diskRootHandle);
+            } else {
+              showNotice(
+                `Permission needed to refresh "${diskRootHandle.name}"`,
+                'warning',
+                'Reopen the folder to grant access again.'
+              );
+            }
+            return;
+          }
+          const existingMap = silent
+            ? new Map(currentNodes.map((n) => [n.id, n]))
+            : undefined;
+          refreshedNodes = await readLocalDirectoryRecursive(diskRootHandle, null, existingMap);
+          folderName = diskRootHandle.name;
+        }
+
+        // Diff against current workspace state while preserving pinned metadata
+        const prevMap = new Map(currentNodes.map((n) => [n.id, n]));
+        const nextIds = new Set(refreshedNodes.map((n) => n.id));
+        const changedPdfIds: string[] = [];
+        const changedTextIds: string[] = [];
+        const removedIds: string[] = [];
+        let addedCount = 0;
+        let updatedCount = 0;
+
+        const mergedNodes = refreshedNodes.map((node) => {
+          const prev = prevMap.get(node.id);
+          if (!prev) {
+            if (node.type === 'file') addedCount += 1;
+            return node;
+          }
+          const withPinned = prev.pinned !== undefined ? { ...node, pinned: prev.pinned } : node;
+          if (node.type === 'file') {
+            if (isPdfFile(node.name)) {
+              if (node.updatedAt !== prev.updatedAt || (!silent && curSource === 'electron')) {
+                updatedCount += 1;
+                changedPdfIds.push(node.id);
+              }
+            } else if ((node.content ?? '') !== (prev.content ?? '')) {
+              updatedCount += 1;
+              changedTextIds.push(node.id);
+            }
+          }
+          return withPinned;
+        });
+
+        for (const prev of currentNodes) {
+          if (!nextIds.has(prev.id)) {
+            removedIds.push(prev.id);
+          }
+        }
+        const removedFileCount = removedIds.filter((id) => prevMap.get(id)?.type === 'file').length;
+        const folderTopologyChanged =
+          refreshedNodes.length !== currentNodes.length ||
+          addedCount > 0 ||
+          removedIds.length > 0;
+        const hasChanges = folderTopologyChanged || updatedCount > 0;
+
+        if (!hasChanges) {
+          if (!silent) {
+            setDirtyFileIds(new Set());
+            showNotice(`"${folderName}" is up to date`, 'info');
+          }
+          return;
+        }
+
+        // Invalidate cached bytes for externally modified PDFs in Electron mode
+        if (curSource === 'electron' && changedPdfIds.length > 0) {
+          await Promise.all(changedPdfIds.map((id) => deletePdfBytes(id)));
+        }
+
+        // Clear undo history for externally updated or removed files
+        changedTextIds.forEach((id) => historyRef.current.delete(id));
+        removedIds.forEach((id) => historyRef.current.delete(id));
+
+        setNodes(mergedNodes);
+        setDirtyFileIds(new Set());
+
+        if (changedPdfIds.length > 0) {
+          setPdfDiskRevisions((prev) => {
+            const next = { ...prev };
+            for (const id of changedPdfIds) {
+              next[id] = (next[id] ?? 0) + 1;
+            }
+            return next;
+          });
+        }
+
+        // Prune open tabs and split panes if any files were deleted externally
+        if (removedIds.length > 0) {
+          const validFileIds = new Set(
+            mergedNodes.filter((n) => n.type === 'file').map((n) => n.id)
+          );
+          const nextTabs = openTabIdsRef.current.filter((id) => validFileIds.has(id));
+          const fallback =
+            nextTabs[0] ?? mergedNodes.find((n) => n.type === 'file')?.id ?? null;
+
+          setPaneFileIds((panes) =>
+            panes.map((paneId, i) => {
+              if (!paneId || validFileIds.has(paneId)) return paneId;
+              return i === activePaneIndexRef.current ? fallback : null;
+            })
+          );
+
+          const curActive = activeFileIdRef.current;
+          if (curActive && !validFileIds.has(curActive) && fallback && !nextTabs.includes(fallback)) {
+            setOpenTabIds([fallback]);
+          } else if (nextTabs.length !== openTabIdsRef.current.length) {
+            setOpenTabIds(nextTabs);
+          }
+        }
+
+        const parts: string[] = [];
+        if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+        if (addedCount > 0) parts.push(`${addedCount} added`);
+        if (removedFileCount > 0) parts.push(`${removedFileCount} removed`);
+        const detail = parts.length > 0 ? parts.join(' · ') : undefined;
+
+        showNotice(
+          silent ? `Synced "${folderName}" from local folder` : `Refreshed "${folderName}" from disk`,
+          'success',
+          detail
+        );
+      } catch (err) {
+        if (!silent) {
+          showNotice(
+            'Could not refresh local folder',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+        }
+      } finally {
+        isRefreshingDiskRef.current = false;
+      }
+    },
+    [diskRootHandle, localFolderName, showNotice]
+  );
+
+  const handleRefreshDisk = useCallback(() => {
+    void refreshFromDisk({ silent: false });
+  }, [refreshFromDisk]);
+
+  // Automatically refresh from local folder when returning after being away or after idle time
+  useEffect(() => {
+    const RETURN_COOLDOWN_MS = 3_000;
+    const IDLE_AWAY_MS = 60_000;
+
+    let lastActivityWrite = 0;
+    const recordActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityWrite > 5_000) {
+        lastActivityWrite = now;
+        lastUserActivityAtRef.current = now;
+      }
+    };
+
+    const handleReturn = async () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const wasAway = wasAwayRef.current;
+      const wasIdle = now - lastUserActivityAtRef.current >= IDLE_AWAY_MS;
+      wasAwayRef.current = false;
+      lastUserActivityAtRef.current = now;
+      lastActivityWrite = now;
+
+      // If browser previously needed permission to reopen the saved folder, check if it is now granted
+      if (
+        !window.micaDesktop?.isDesktop &&
+        latestStateRef.current.storageSource === 'browser' &&
+        pendingRestoreHandle
+      ) {
+        const perm = await queryDirectoryPermission(pendingRestoreHandle, 'readwrite');
+        if (perm === 'granted') {
+          try {
+            await mountLocalDirectoryHandle(pendingRestoreHandle, {
+              silent: true,
+              restoreSession: true,
+            });
+          } catch {
+            // Keep Reopen bar visible if mounting fails
+          }
+        }
+        return;
+      }
+
+      if (
+        (wasAway || wasIdle) &&
+        now - lastDiskRefreshAtRef.current >= RETURN_COOLDOWN_MS
+      ) {
+        void refreshFromDisk({ silent: true });
+      }
+    };
+
+    const handleHidden = () => {
+      wasAwayRef.current = true;
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        handleHidden();
+      } else {
+        void handleReturn();
+      }
+    };
+
+    const handlePageShow = () => {
+      void handleReturn();
+    };
+
+    // If the app stays visible on screen while the user is away/idle, silently check for updates
+    const idleIntervalId = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (
+        now - lastUserActivityAtRef.current >= IDLE_AWAY_MS &&
+        now - lastDiskRefreshAtRef.current >= IDLE_AWAY_MS
+      ) {
+        void refreshFromDisk({ silent: true });
+      }
+    }, IDLE_AWAY_MS);
+
+    window.addEventListener('pointerdown', recordActivity, { passive: true });
+    window.addEventListener('keydown', recordActivity, { passive: true });
+    window.addEventListener('wheel', recordActivity, { passive: true });
+    window.addEventListener('touchstart', recordActivity, { passive: true });
+    window.addEventListener('blur', handleHidden);
+    window.addEventListener('focus', handleReturn);
+    window.addEventListener('pageshow', handlePageShow);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(idleIntervalId);
+      window.removeEventListener('pointerdown', recordActivity);
+      window.removeEventListener('keydown', recordActivity);
+      window.removeEventListener('wheel', recordActivity);
+      window.removeEventListener('touchstart', recordActivity);
+      window.removeEventListener('blur', handleHidden);
+      window.removeEventListener('focus', handleReturn);
+      window.removeEventListener('pageshow', handlePageShow);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [refreshFromDisk, pendingRestoreHandle, mountLocalDirectoryHandle]);
 
   const handleDisconnectDisk = useCallback(() => {
+    setPdfDiskRevisions({});
     if (storageSource === 'electron' && window.micaDesktop) {
       window.micaDesktop.disconnectFolder().catch(() => {});
     }
@@ -3261,6 +3515,7 @@ export default function App() {
                 onJumpToNoteLine={handleJumpToNoteLine}
                 onLinkUnlinkedMention={handleLinkUnlinkedMention}
                 isElectron={storageSource === 'electron'}
+                pdfDiskRevisions={pdfDiskRevisions}
                 onPdfBytesChanged={handlePdfBytesChanged}
                 onPdfStatsChange={handlePdfStatsChange}
                 onNotify={handlePdfNotify}

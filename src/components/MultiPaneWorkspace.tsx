@@ -69,6 +69,7 @@ interface MultiPaneWorkspaceProps {
   onJumpToNoteLine: (fileId: string, line: number) => void;
   onLinkUnlinkedMention: (mention: UnlinkedMentionEntry) => void;
   isElectron?: boolean;
+  pdfDiskRevisions?: Record<string, number>;
   onPdfBytesChanged?: (fileId: string, bytes: Uint8Array, stats: PdfDocumentStats) => void;
   onPdfStatsChange?: (fileId: string, stats: PdfDocumentStats) => void;
   onNotify?: (title: string, detail?: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -405,6 +406,7 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
   onJumpToNoteLine,
   onLinkUnlinkedMention,
   isElectron,
+  pdfDiskRevisions,
   onPdfBytesChanged,
   onPdfStatsChange,
   onNotify,
@@ -547,6 +549,7 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
           <PdfViewer
             file={singleFile}
             isElectron={isElectron}
+            diskRevision={pdfDiskRevisions?.[singleFile.id] ?? 0}
             onPdfBytesChanged={onPdfBytesChanged}
             onStatsChange={onPdfStatsChange}
             onNotify={onNotify}
@@ -705,6 +708,7 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
                       file={paneFile}
                       isElectron={isElectron}
                       compact
+                      diskRevision={pdfDiskRevisions?.[paneFile.id] ?? 0}
                       onPdfBytesChanged={onPdfBytesChanged}
                       onStatsChange={onPdfStatsChange}
                       onNotify={onNotify}

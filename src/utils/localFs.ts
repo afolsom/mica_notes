@@ -278,7 +278,8 @@ export async function requestDirectoryPermission(
 // Read all folders and markdown files recursively from a local FileSystemDirectoryHandle
 export async function readLocalDirectoryRecursive(
   dirHandle: FSADirectoryHandle,
-  parentPath: string | null = null
+  parentPath: string | null = null,
+  existingNodesMap?: Map<string, WorkspaceNode>
 ): Promise<WorkspaceNode[]> {
   const nodes: WorkspaceNode[] = [];
   const ignoredFolders = new Set(['.git', 'node_modules', '.obsidian', '.vscode', 'dist']);
@@ -294,7 +295,7 @@ export async function readLocalDirectoryRecursive(
         parentId: parentPath,
         updatedAt: Date.now(),
       });
-      const nested = await readLocalDirectoryRecursive(handle, folderPath);
+      const nested = await readLocalDirectoryRecursive(handle, folderPath, existingNodesMap);
       nodes.push(...nested);
     } else if (handle.kind === 'file') {
       if (!isSupportedWorkspaceFile(name)) continue;
@@ -302,18 +303,31 @@ export async function readLocalDirectoryRecursive(
         const file = await handle.getFile();
         const filePath = joinPath(parentPath, name);
         if (isPdfFile(name)) {
-          const buf = await file.arrayBuffer();
-          await setPdfBytes(filePath, new Uint8Array(buf));
+          const lastModified = file.lastModified || Date.now();
+          const existing = existingNodesMap?.get(filePath);
+          const alreadyCached =
+            existing &&
+            existing.type === 'file' &&
+            existing.updatedAt === lastModified &&
+            (await getCachedPdfBytes(filePath)) !== null;
+
+          if (!alreadyCached) {
+            const buf = await file.arrayBuffer();
+            await setPdfBytes(filePath, new Uint8Array(buf));
+          }
+
           nodes.push({
             id: filePath,
             name,
             type: 'file',
             parentId: parentPath,
             content: '',
-            updatedAt: file.lastModified || Date.now(),
+            updatedAt: lastModified,
+            pinned: existing?.pinned,
           });
         } else {
           const content = await file.text();
+          const existing = existingNodesMap?.get(filePath);
           nodes.push({
             id: filePath,
             name,
@@ -321,6 +335,7 @@ export async function readLocalDirectoryRecursive(
             parentId: parentPath,
             content,
             updatedAt: file.lastModified || Date.now(),
+            pinned: existing?.pinned,
           });
         }
       } catch {

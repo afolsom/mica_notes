@@ -51,6 +51,7 @@ interface PdfViewerProps {
   file: WorkspaceNode;
   isElectron?: boolean;
   compact?: boolean;
+  diskRevision?: number;
   onPdfBytesChanged?: (fileId: string, bytes: Uint8Array, stats: PdfDocumentStats) => void;
   onStatsChange?: (fileId: string, stats: PdfDocumentStats) => void;
   onNotify?: (title: string, detail?: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -504,6 +505,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   file,
   isElectron = false,
   compact = false,
+  diskRevision = 0,
   onPdfBytesChanged,
   onStatsChange,
   onNotify,
@@ -754,7 +756,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         void loadingTask.destroy();
       }
     };
-  }, [file.id, file.binaryUrl, isElectron]);
+  }, [file.id, file.binaryUrl, isElectron, diskRevision]);
 
   // Fit-width auto scaling when container resizes or sidebars toggle
   const computeFitWidthScale = useCallback(() => {

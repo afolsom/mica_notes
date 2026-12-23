@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownAZ,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -28,7 +29,7 @@ import {
 } from 'lucide-react';
 import { SortMode, StorageSource, TreeNode, WorkspaceNode } from '../types/notes';
 import { extractNoteLabels } from '../utils/frontmatterUtils';
-import { isFlowchartFile } from '../utils/localFs';
+import { isFlowchartFile, isPdfFile } from '../utils/localFs';
 
 interface ContextMenuState {
   node: WorkspaceNode;
@@ -264,7 +265,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     e.dataTransfer.setData('text/plain', node.id);
     if (node.type === 'file') {
       e.dataTransfer.setData('application/x-mica-note-id', node.id);
-      if (!isFlowchartFile(node.name)) {
+      if (!isFlowchartFile(node.name) && !isPdfFile(node.name)) {
         e.dataTransfer.setData('application/x-mica-markdown-note-id', node.id);
       }
     }
@@ -418,6 +419,16 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                     : 'text-[#0067C0]/75 dark:text-[#60CDFF]/75'
                 }`}
               />
+            ) : isPdfFile(node.name) ? (
+              <BookOpen
+                className={`w-4 h-4 shrink-0 ${
+                  isActive
+                    ? 'text-[#C2410C] dark:text-[#FB923C]'
+                    : visiblePaneFileIds?.has(node.id)
+                    ? 'text-[#C2410C]/80 dark:text-[#FB923C]/80'
+                    : 'text-[#9A5B40] dark:text-[#B98569]'
+                }`}
+              />
             ) : (
               <FileText
                 className={`w-4 h-4 shrink-0 ${
@@ -510,7 +521,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".md,.markdown,.txt,.flow,.flow.json"
+        accept=".md,.markdown,.txt,.flow,.flow.json,.pdf"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -644,7 +655,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                   className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[12.5px] text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
                 >
                   <FileText className="w-3.5 h-3.5 text-[#5C5C5C] dark:text-[#A8A8A8]" />
-                  <span>Import .md / .flow Files</span>
+                  <span>Import .md / .flow / .pdf Files</span>
                 </button>
                 <button
                   type="button"
@@ -882,6 +893,8 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                           <Folder className="w-3.5 h-3.5 text-[#D99B26] dark:text-[#F4C152] shrink-0" />
                         ) : isFlowchartFile(node.name) ? (
                           <Workflow className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
+                        ) : isPdfFile(node.name) ? (
+                          <BookOpen className="w-3.5 h-3.5 text-[#C2410C] dark:text-[#FB923C] shrink-0" />
                         ) : (
                           <FileText className="w-3.5 h-3.5 text-[#0067C0] dark:text-[#60CDFF] shrink-0" />
                         )}
@@ -1156,7 +1169,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                 )}
               </button>
 
-              {!isFlowchartFile(contextMenu.node.name) && (
+              {!isFlowchartFile(contextMenu.node.name) && !isPdfFile(contextMenu.node.name) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1194,7 +1207,13 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                 className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[#1A1A1A] dark:text-[#F3F3F3] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
               >
                 <Download className="w-3.5 h-3.5 text-[#5C5C5C] dark:text-[#A8A8A8]" />
-                <span>{isFlowchartFile(contextMenu.node.name) ? 'Download .flow' : 'Download .md'}</span>
+                <span>
+                  {isPdfFile(contextMenu.node.name)
+                    ? 'Download .pdf'
+                    : isFlowchartFile(contextMenu.node.name)
+                    ? 'Download .flow'
+                    : 'Download .md'}
+                </span>
               </button>
             </>
           )}

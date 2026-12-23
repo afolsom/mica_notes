@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   ChevronDown,
   FilePlus2,
@@ -16,13 +17,18 @@ import {
   ViewMode,
   WorkspaceNode,
 } from '../types/notes';
+import { PdfDocumentStats } from '../types/pdf';
 import { UnlinkedMentionEntry } from '../utils/backlinksUtils';
-import { isFlowchartFile } from '../utils/localFs';
+import { isFlowchartFile, isPdfFile } from '../utils/localFs';
 import { FormatAction } from '../utils/markdownUtils';
 import { MarkdownWorkspace, WorkspaceInspectorRail } from './MarkdownWorkspace';
 
 const FlowchartView = lazy(() =>
   import('./FlowchartView').then((m) => ({ default: m.FlowchartView }))
+);
+
+const PdfViewer = lazy(() =>
+  import('./PdfViewer').then((m) => ({ default: m.PdfViewer }))
 );
 
 interface MultiPaneWorkspaceProps {
@@ -62,6 +68,10 @@ interface MultiPaneWorkspaceProps {
   ) => Promise<WorkspaceNode | null>;
   onJumpToNoteLine: (fileId: string, line: number) => void;
   onLinkUnlinkedMention: (mention: UnlinkedMentionEntry) => void;
+  isElectron?: boolean;
+  onPdfBytesChanged?: (fileId: string, bytes: Uint8Array, stats: PdfDocumentStats) => void;
+  onPdfStatsChange?: (fileId: string, stats: PdfDocumentStats) => void;
+  onNotify?: (title: string, detail?: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
 interface PaneHeaderProps {
@@ -163,7 +173,7 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
             e.stopPropagation();
             onTogglePicker();
           }}
-          title={file ? `${file.id} — Click to switch file` : 'Choose a note or flowchart for this pane'}
+          title={file ? `${file.id} — Click to switch file` : 'Choose a note, flowchart, or PDF for this pane'}
           className="flex items-center gap-1.5 min-w-0 max-w-full h-7 px-2 rounded-md text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
         >
           {file && isFlowchartFile(file.name) ? (
@@ -172,6 +182,14 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
                 isActive
                   ? 'text-[#0067C0] dark:text-[#60CDFF]'
                   : 'text-[#5C5C5C] dark:text-[#9E9E9E]'
+              }`}
+            />
+          ) : file && isPdfFile(file.name) ? (
+            <BookOpen
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isActive
+                  ? 'text-[#C2410C] dark:text-[#FB923C]'
+                  : 'text-[#9A5B40] dark:text-[#B98569]'
               }`}
             />
           ) : (
@@ -227,7 +245,7 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Switch note or flowchart..."
+                  placeholder="Switch note, flowchart, or PDF..."
                   className="w-full text-[12px] bg-transparent outline-none text-[#1A1A1A] dark:text-[#F3F3F3] placeholder:text-[#8A8A8A]"
                 />
               </div>
@@ -243,6 +261,7 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
                   const isCurrent = file?.id === item.id;
                   const openElsewhere = !isCurrent && visibleFileIds.has(item.id);
                   const itemIsFlow = isFlowchartFile(item.name);
+                  const itemIsPdf = isPdfFile(item.name);
                   return (
                     <button
                       key={item.id}
@@ -260,6 +279,8 @@ const PaneHeader: React.FC<PaneHeaderProps> = ({
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         {itemIsFlow ? (
                           <Workflow className="w-3.5 h-3.5 shrink-0 text-[#0067C0] dark:text-[#60CDFF]" />
+                        ) : itemIsPdf ? (
+                          <BookOpen className="w-3.5 h-3.5 shrink-0 text-[#C2410C] dark:text-[#FB923C]" />
                         ) : (
                           <FileText className="w-3.5 h-3.5 shrink-0 text-[#6E6E6E] dark:text-[#969696]" />
                         )}
@@ -383,6 +404,10 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
   onCreateNoteFromFlowchartShape,
   onJumpToNoteLine,
   onLinkUnlinkedMention,
+  isElectron,
+  onPdfBytesChanged,
+  onPdfStatsChange,
+  onNotify,
 }) => {
   const gridContainerRef = useRef<HTMLDivElement>(null);
   const [colSplit, setColSplit] = useState(50);
@@ -396,20 +421,32 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
     setOpenPickerPane(null);
   }, [paneLayout]);
 
-  // Smooth resizable grid dividers
+  // Smooth resizable grid dividers (rAF-throttled)
   useEffect(() => {
     if (!draggingAxis) return;
+    let rafId: number | null = null;
+    let latestX = 0;
+    let latestY = 0;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const applyResize = () => {
+      rafId = null;
       const container = gridContainerRef.current;
       if (!container) return;
       const rect = container.getBoundingClientRect();
       if (draggingAxis === 'col' && rect.width > 0) {
-        const pct = ((e.clientX - rect.left) / rect.width) * 100;
+        const pct = ((latestX - rect.left) / rect.width) * 100;
         setColSplit(Math.max(22, Math.min(78, pct)));
       } else if (draggingAxis === 'row' && rect.height > 0) {
-        const pct = ((e.clientY - rect.top) / rect.height) * 100;
+        const pct = ((latestY - rect.top) / rect.height) * 100;
         setRowSplit(Math.max(22, Math.min(78, pct)));
+      }
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      latestX = e.clientX;
+      latestY = e.clientY;
+      if (rafId === null) {
+        rafId = requestAnimationFrame(applyResize);
       }
     };
 
@@ -420,6 +457,7 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      if (rafId !== null) cancelAnimationFrame(rafId);
     };
   }, [draggingAxis]);
 
@@ -492,6 +530,26 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
             onOpenNote={(fileId) => onOpenNoteFromFlowchart(fileId, 0)}
             onCreateNoteFromShape={onCreateNoteFromFlowchartShape}
             isActivePane
+          />
+        </Suspense>
+      );
+    }
+
+    if (singleFile && isPdfFile(singleFile.name)) {
+      return (
+        <Suspense
+          fallback={
+            <div className="flex-1 flex items-center justify-center bg-[#FBFBFD] dark:bg-[#202022] text-[13px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+              Loading PDF reader...
+            </div>
+          }
+        >
+          <PdfViewer
+            file={singleFile}
+            isElectron={isElectron}
+            onPdfBytesChanged={onPdfBytesChanged}
+            onStatsChange={onPdfStatsChange}
+            onNotify={onNotify}
           />
         </Suspense>
       );
@@ -635,6 +693,23 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
                       />
                     </Suspense>
                   </div>
+                ) : isPdfFile(paneFile.name) ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center bg-[#FBFBFD] dark:bg-[#202022] text-[12.5px] text-[#6B6B6B] dark:text-[#9A9A9A]">
+                        Loading PDF...
+                      </div>
+                    }
+                  >
+                    <PdfViewer
+                      file={paneFile}
+                      isElectron={isElectron}
+                      compact
+                      onPdfBytesChanged={onPdfBytesChanged}
+                      onStatsChange={onPdfStatsChange}
+                      onNotify={onNotify}
+                    />
+                  </Suspense>
                 ) : (
                   <MarkdownWorkspace
                     activeFile={paneFile}
@@ -747,7 +822,7 @@ export const MultiPaneWorkspace: React.FC<MultiPaneWorkspaceProps> = ({
       </div>
 
       {/* Single Shared Right Inspector Rail synced to the Active Markdown Pane */}
-      {activeValidFile && !isFlowchartFile(activeValidFile.name) && (
+      {activeValidFile && !isFlowchartFile(activeValidFile.name) && !isPdfFile(activeValidFile.name) && (
         <WorkspaceInspectorRail
           activeFile={activeValidFile}
           workspaceNodes={workspaceNodes}

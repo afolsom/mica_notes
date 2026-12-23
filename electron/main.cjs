@@ -4,7 +4,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 
 const STATE_FILE = () => path.join(app.getPath('userData'), 'mica-desktop-state.json');
-const ALLOWED_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.flow']);
+const ALLOWED_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.flow', '.pdf']);
 const IGNORED_FOLDERS = new Set(['.git', 'node_modules', '.obsidian', '.vscode', 'dist', 'release']);
 
 let mainWindow = null;
@@ -104,10 +104,9 @@ async function readDirectoryRecursive(dirPath, parentRel = null) {
       const relPath = parentRel ? `${parentRel}/${entry.name}` : entry.name;
       const fullPath = path.join(dirPath, entry.name);
       try {
-        const [content, stat] = await Promise.all([
-          fsp.readFile(fullPath, 'utf8'),
-          fsp.stat(fullPath),
-        ]);
+        const isPdf = entry.name.toLowerCase().endsWith('.pdf');
+        const stat = await fsp.stat(fullPath);
+        const content = isPdf ? '' : await fsp.readFile(fullPath, 'utf8');
         nodes.push({
           id: relPath,
           name: entry.name,
@@ -375,6 +374,24 @@ function registerIpcHandlers() {
     const target = resolveConfinedPath(relativePath);
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await fsp.writeFile(target, String(content ?? ''), 'utf8');
+    return true;
+  });
+
+  ipcMain.handle('desktop:readBinaryFile', async (_event, relativePath) => {
+    const target = resolveConfinedPath(relativePath);
+    try {
+      const buf = await fsp.readFile(target);
+      return buf.toString('base64');
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle('desktop:writeBinaryFile', async (_event, relativePath, base64Data) => {
+    const target = resolveConfinedPath(relativePath);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    const buf = Buffer.from(String(base64Data ?? ''), 'base64');
+    await fsp.writeFile(target, buf);
     return true;
   });
 

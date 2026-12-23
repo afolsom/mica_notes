@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Copy,
   FileText,
   FolderOpen,
@@ -13,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { StorageSource, WorkspaceNode } from '../types/notes';
-import { isFlowchartFile } from '../utils/localFs';
+import { isFlowchartFile, isPdfFile } from '../utils/localFs';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleTabBarProps {
@@ -129,6 +130,14 @@ export const TitleTabBar: React.FC<TitleTabBarProps> = ({
                     isActive
                       ? 'text-[#0067C0] dark:text-[#60CDFF]'
                       : 'text-[#767676] dark:text-[#8A8A8A]'
+                  }`}
+                />
+              ) : isPdfFile(node.name) ? (
+                <BookOpen
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isActive
+                      ? 'text-[#C2410C] dark:text-[#FB923C]'
+                      : 'text-[#9A5B40] dark:text-[#B98569]'
                   }`}
                 />
               ) : (

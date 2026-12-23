@@ -6,7 +6,7 @@ import {
   resolveWikiLinkTarget,
 } from './backlinksUtils';
 import { extractNoteLabels } from './frontmatterUtils';
-import { isFlowchartFile } from './localFs';
+import { isFlowchartFile, isPdfFile } from './localFs';
 
 export interface MindmapNode {
   id: string;
@@ -316,7 +316,9 @@ export function buildMindmapGraph(
   options: MindmapFilterOptions,
   savedPositions?: Map<string, { x: number; y: number }>
 ): MindmapGraph {
-  const fileNodes = workspaceNodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name));
+  const fileNodes = workspaceNodes.filter(
+    (n) => n.type === 'file' && !isFlowchartFile(n.name) && !isPdfFile(n.name)
+  );
 
   // 1. Collect labels across all workspace files
   const labelsByFileId = new Map<string, string[]>();

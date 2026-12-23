@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilePlus2, FileText, Network, Search, X } from 'lucide-react';
 import { WorkspaceNode } from '../types/notes';
 import { getNoteStem, getRelativeNoteStem } from '../utils/backlinksUtils';
-import { isFlowchartFile } from '../utils/localFs';
+import { isFlowchartFile, isPdfFile } from '../utils/localFs';
 
 export interface NoteLinkInsertPayload {
   target: string;
@@ -37,7 +37,7 @@ export const NoteLinkDialog: React.FC<NoteLinkDialogProps> = ({
   }, []);
 
   const fileNodes = useMemo(
-    () => workspaceNodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name)),
+    () => workspaceNodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name) && !isPdfFile(n.name)),
     [workspaceNodes]
   );
 

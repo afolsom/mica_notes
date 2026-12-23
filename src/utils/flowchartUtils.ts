@@ -7,7 +7,7 @@ import {
   FlowchartShapeType,
 } from '../types/flowchart';
 import { WorkspaceNode } from '../types/notes';
-import { isFlowchartFile, stripFlowchartExtension } from './localFs';
+import { isFlowchartFile, isPdfFile, stripFlowchartExtension } from './localFs';
 
 export const FLOWCHART_STORAGE_KEY = 'mica_notes_flowcharts_v1';
 export const ACTIVE_FLOWCHART_KEY = 'mica_notes_active_flowchart_v1';
@@ -417,7 +417,9 @@ export function createEmptyFlowchart(name = 'Untitled Flowchart'): FlowchartDocu
 }
 
 export function createSampleFlowchart(workspaceNodes: WorkspaceNode[]): FlowchartDocument {
-  const files = workspaceNodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name));
+  const files = workspaceNodes.filter(
+    (n) => n.type === 'file' && !isFlowchartFile(n.name) && !isPdfFile(n.name)
+  );
   const welcomeNote = files.find((f) => f.id === 'Welcome.md') ?? files[0] ?? null;
   const planNote = files.find((f) => f.id.includes('Release Plan')) ?? files[1] ?? null;
   const archNote = files.find((f) => f.id.includes('Architecture')) ?? files[2] ?? null;

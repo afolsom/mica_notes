@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 import { PaneLayout, ViewMode, WorkspaceNode } from '../types/notes';
 import { CODE_LANGUAGES } from '../utils/codeLanguages';
-import { isFlowchartFile } from '../utils/localFs';
+import { isFlowchartFile, isPdfFile } from '../utils/localFs';
 import { FormatAction } from '../utils/markdownUtils';
 
 interface FormatToolbarProps {
@@ -182,7 +182,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   const pathSegments = activeFile ? activeFile.id.split('/') : [];
   const folderSegments = pathSegments.slice(0, -1);
   const isFlowchartActive = Boolean(activeFile && isFlowchartFile(activeFile.name));
-  const disabledFormatting = !activeFile || viewMode === 'preview' || isFlowchartActive;
+  const isPdfActive = Boolean(activeFile && isPdfFile(activeFile.name));
+  const hideMarkdownToolbar = isFlowchartActive || isPdfActive;
+  const disabledFormatting = !activeFile || viewMode === 'preview' || hideMarkdownToolbar;
 
   const beginTitleEdit = () => {
     if (!activeFile) return;
@@ -202,7 +204,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       {/* Row 1: Contextual Path Breadcrumb & File Actions */}
       <div
         className={`flex items-center justify-between gap-4 h-10 px-4 ${
-          isFlowchartActive ? '' : 'border-b border-black/[0.05] dark:border-white/[0.05]'
+          hideMarkdownToolbar ? '' : 'border-b border-black/[0.05] dark:border-white/[0.05]'
         }`}
       >
         <div className="flex items-center gap-1 min-w-0 text-[12.5px] text-[#6B6B6B] dark:text-[#9E9E9E]">
@@ -331,7 +333,13 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               <button
                 type="button"
                 onClick={onSaveNow}
-                title={isFlowchartActive ? 'Save flowchart (Ctrl+S)' : 'Save note (Ctrl+S)'}
+                title={
+                  isPdfActive
+                    ? 'Save PDF (Ctrl+S)'
+                    : isFlowchartActive
+                    ? 'Save flowchart (Ctrl+S)'
+                    : 'Save note (Ctrl+S)'
+                }
                 className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isDirty
                     ? 'bg-[#0067C0]/10 dark:bg-[#60CDFF]/15 text-[#0067C0] dark:text-[#60CDFF] hover:bg-[#0067C0]/18 dark:hover:bg-[#60CDFF]/22'
@@ -345,12 +353,22 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               <button
                 type="button"
                 onClick={onDownloadActive}
-                title={isFlowchartActive ? 'Download .flow file' : 'Download .md file'}
+                title={
+                  isPdfActive
+                    ? 'Download .pdf file with annotations'
+                    : isFlowchartActive
+                    ? 'Download .flow file'
+                    : 'Download .md file'
+                }
                 className="flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium text-[#444444] dark:text-[#CCCCCC] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">
-                  {isFlowchartActive ? 'Download .flow' : 'Download .md'}
+                  {isPdfActive
+                    ? 'Download .pdf'
+                    : isFlowchartActive
+                    ? 'Download .flow'
+                    : 'Download .md'}
                 </span>
               </button>
             </>
@@ -358,8 +376,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Markdown Formatting Command Bar & View Controls (hidden for .flow files) */}
-      {!isFlowchartActive && (
+      {/* Row 2: Markdown Formatting Command Bar & View Controls (hidden for .flow and .pdf files) */}
+      {!hideMarkdownToolbar && (
       <div className="flex items-center justify-between gap-3 px-3 py-1.5 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-0.5 shrink-0">
           <ToolbarButton

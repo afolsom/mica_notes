@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('micaDesktop', {
   disconnectFolder: () => ipcRenderer.invoke('desktop:disconnectFolder'),
   writeFile: (relativePath, content) =>
     ipcRenderer.invoke('desktop:writeFile', relativePath, content),
+  readBinaryFile: (relativePath) =>
+    ipcRenderer.invoke('desktop:readBinaryFile', relativePath),
+  writeBinaryFile: (relativePath, base64) =>
+    ipcRenderer.invoke('desktop:writeBinaryFile', relativePath, base64),
   createFolder: (relativePath) =>
     ipcRenderer.invoke('desktop:createFolder', relativePath),
   deleteEntry: (relativePath) =>

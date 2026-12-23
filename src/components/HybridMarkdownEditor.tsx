@@ -28,7 +28,7 @@ import { tags } from '@lezer/highlight';
 import { defaultKeymap } from '@codemirror/commands';
 import katex from 'katex';
 import { EditorHandle, WorkspaceNode } from '../types/notes';
-import { isFlowchartFile } from '../utils/localFs';
+import { isFlowchartFile, isPdfFile } from '../utils/localFs';
 import {
   findWikiLinks,
   getNoteStem,
@@ -2144,7 +2144,7 @@ export const HybridMarkdownEditor = React.forwardRef<EditorHandle, HybridMarkdow
     };
 
     const wikiFiles = useMemo(
-      () => workspaceNodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name)),
+      () => workspaceNodes.filter((n) => n.type === 'file' && !isFlowchartFile(n.name) && !isPdfFile(n.name)),
       [workspaceNodes]
     );
 

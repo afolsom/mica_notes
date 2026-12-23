@@ -40,6 +40,7 @@ import {
   ViewMode,
   WorkspaceNode,
 } from './types/notes';
+import { PdfDocumentStats } from './types/pdf';
 import {
   computeBacklinks,
   getNoteStem,
@@ -58,9 +59,11 @@ import {
   downloadSingleFile,
   ensureFlowchartExtension,
   ensureMarkdownExtension,
+  ensurePdfExtension,
   exportWorkspaceZip,
   getBaseName,
   isFlowchartFile,
+  isPdfFile,
   joinPath,
   loadLastDirectoryHandle,
   moveFileOnDisk,
@@ -75,6 +78,16 @@ import {
   stripFlowchartExtension,
   writeFileToDisk,
 } from './utils/localFs';
+import {
+  copyPdfBytes,
+  deletePdfBytes,
+  deletePdfBytesByPrefix,
+  getCachedPdfBytes,
+  movePdfBytes,
+  resolvePdfBytes,
+  setPdfBytes,
+  uint8ToBase64,
+} from './utils/pdfBinaryStore';
 import {
   applyMarkdownFormat,
   computeDocumentStats,
@@ -266,6 +279,43 @@ function loadInitialNodes(): WorkspaceNode[] {
     }
   }
 
+  // One-time seed of attached sample PDF so reading, TOC, and Folio-compatible annotations work immediately
+  const pdfSeedKey = 'mica_notes_sample_pdf_seeded_v1';
+  let pdfAlreadySeeded = false;
+  try {
+    pdfAlreadySeeded = Boolean(localStorage.getItem(pdfSeedKey));
+  } catch {
+    pdfAlreadySeeded = false;
+  }
+  const samplePdfUrl =
+    '/assets/aistudio/trump_vs_barbara_birthright_citizenship_scotus_ruling_dc8c1e42.pdf';
+  const hasSamplePdf = result.some((n) => n.type === 'file' && n.binaryUrl === samplePdfUrl);
+  if (!hasSamplePdf && (isFreshStarter || !pdfAlreadySeeded)) {
+    const existingIds = new Set(result.map((n) => n.id.toLowerCase()));
+    const baseName = 'Trump v. Barbara (SCOTUS 2026).pdf';
+    let candidate = baseName;
+    let counter = 2;
+    while (existingIds.has(candidate.toLowerCase())) {
+      const { stem, ext } = splitFileNameAndExt(baseName);
+      candidate = `${stem} (${counter})${ext}`;
+      counter += 1;
+    }
+    result.push({
+      id: candidate,
+      name: candidate,
+      type: 'file',
+      parentId: null,
+      content: '',
+      binaryUrl: samplePdfUrl,
+      updatedAt: Date.now(),
+    });
+    try {
+      localStorage.setItem(pdfSeedKey, '1');
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
   return result;
 }
 
@@ -382,6 +432,7 @@ export default function App() {
   const [mindmapSelectedLabels, setMindmapSelectedLabels] = useState<string[]>([]);
   const [labelFocusTick, setLabelFocusTick] = useState<number>(0);
   const [notice, setNotice] = useState<ToastNotice | null>(null);
+  const [pdfStatsMap, setPdfStatsMap] = useState<Record<string, PdfDocumentStats>>({});
 
   const historyRef = useRef<Map<string, HistoryEntry>>(new Map());
   const [, forceHistoryTick] = useState(0);
@@ -401,6 +452,15 @@ export default function App() {
   );
   const fallbackFolderInputRef = useRef<HTMLInputElement>(null);
   const saveTimersRef = useRef<Map<string, number>>(new Map());
+  const clearSaveTimersForTarget = useCallback((targetId: string, isFolder: boolean) => {
+    const prefix = `${targetId}/`;
+    for (const [id, timerId] of Array.from(saveTimersRef.current.entries())) {
+      if (id === targetId || (isFolder && id.startsWith(prefix))) {
+        window.clearTimeout(timerId);
+        saveTimersRef.current.delete(id);
+      }
+    }
+  }, []);
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -503,12 +563,21 @@ export default function App() {
     };
   }, [flushLocalPersistence]);
 
-  // Resizable sidebar drag
+  // Resizable sidebar drag (rAF-throttled)
   useEffect(() => {
     if (!draggingSidebar) return;
-    const onMove = (e: MouseEvent) => {
-      const clamped = Math.max(220, Math.min(380, e.clientX));
+    let rafId: number | null = null;
+    let latestX = 0;
+    const apply = () => {
+      rafId = null;
+      const clamped = Math.max(220, Math.min(380, latestX));
       setSidebarWidth(clamped);
+    };
+    const onMove = (e: MouseEvent) => {
+      latestX = e.clientX;
+      if (rafId === null) {
+        rafId = requestAnimationFrame(apply);
+      }
     };
     const onUp = () => setDraggingSidebar(false);
     window.addEventListener('mousemove', onMove);
@@ -516,6 +585,7 @@ export default function App() {
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (rafId !== null) cancelAnimationFrame(rafId);
     };
   }, [draggingSidebar]);
 
@@ -571,6 +641,9 @@ export default function App() {
   }, [activeFileId, nodesMap]);
 
   const isActiveFileFlowchart = Boolean(activeFile && isFlowchartFile(activeFile.name));
+  const isActiveFilePdf = Boolean(activeFile && isPdfFile(activeFile.name));
+  const activePdfStats =
+    activeFile && isActiveFilePdf ? pdfStatsMap[activeFile.id] ?? null : null;
 
   const activeFlowchartStats = useMemo(() => {
     if (!activeFile || !isFlowchartFile(activeFile.name)) return null;
@@ -580,22 +653,22 @@ export default function App() {
 
   const docStats = useMemo(
     () =>
-      isActiveFileFlowchart
+      isActiveFileFlowchart || isActiveFilePdf
         ? { line: 1, col: 1, words: 0, chars: 0, readingMinutes: 0 }
         : computeDocumentStats(activeFile?.content ?? '', cursorPos),
-    [activeFile?.content, cursorPos, isActiveFileFlowchart]
+    [activeFile?.content, cursorPos, isActiveFileFlowchart, isActiveFilePdf]
   );
 
   const activeFileLabels = useMemo(
     () =>
-      activeFile && !isFlowchartFile(activeFile.name)
+      activeFile && !isFlowchartFile(activeFile.name) && !isPdfFile(activeFile.name)
         ? extractNoteLabels(activeFile.content ?? '')
         : [],
     [activeFile]
   );
 
   const activeFileBacklinksCount = useMemo(() => {
-    if (!activeFile || isFlowchartFile(activeFile.name)) return 0;
+    if (!activeFile || isFlowchartFile(activeFile.name) || isPdfFile(activeFile.name)) return 0;
     return computeBacklinks(activeFile, nodes).reduce(
       (sum, entry) => sum + entry.occurrences.length,
       0
@@ -605,7 +678,7 @@ export default function App() {
   const allWorkspaceLabels = useMemo(() => {
     const seen = new Map<string, string>();
     for (const node of nodes) {
-      if (node.type !== 'file' || isFlowchartFile(node.name)) continue;
+      if (node.type !== 'file' || isFlowchartFile(node.name) || isPdfFile(node.name)) continue;
       for (const label of extractNoteLabels(node.content ?? '')) {
         const key = label.toLowerCase();
         if (!seen.has(key)) {
@@ -988,7 +1061,8 @@ export default function App() {
         const tasks: Promise<unknown>[] = [];
         curDirty.forEach((fileId) => {
           const found = curNodes.find((n) => n.id === fileId && n.type === 'file');
-          if (found) {
+          // Never write empty string text over a binary PDF file on close
+          if (found && !isPdfFile(found.name)) {
             tasks.push(desktopApi.writeFile(found.id, found.content ?? '').catch(() => {}));
           }
         });
@@ -1002,16 +1076,110 @@ export default function App() {
     };
   }, []);
 
-  const handleSaveNow = useCallback(() => {
+  const handlePdfStatsChange = useCallback((fileId: string, stats: PdfDocumentStats) => {
+    setPdfStatsMap((prev) => {
+      const existing = prev[fileId];
+      if (
+        existing &&
+        existing.pageCount === stats.pageCount &&
+        existing.annotationCount === stats.annotationCount &&
+        existing.commentCount === stats.commentCount
+      ) {
+        return prev;
+      }
+      return { ...prev, [fileId]: stats };
+    });
+  }, []);
+
+  const handlePdfBytesChanged = useCallback(
+    async (fileId: string, bytes: Uint8Array, stats: PdfDocumentStats) => {
+      handlePdfStatsChange(fileId, stats);
+      setNodes((prev) =>
+        prev.map((n) => (n.id === fileId ? { ...n, updatedAt: Date.now() } : n))
+      );
+
+      if (storageSource === 'electron' && window.micaDesktop?.writeBinaryFile) {
+        try {
+          await window.micaDesktop.writeBinaryFile(fileId, uint8ToBase64(bytes));
+        } catch (err) {
+          showNotice(
+            'Could not save PDF to local disk',
+            'error',
+            err instanceof Error ? err.message : 'Check write permissions for this folder.'
+          );
+          return;
+        }
+      } else if (storageSource === 'disk' && diskRootHandle) {
+        try {
+          await writeFileToDisk(diskRootHandle, fileId, bytes);
+        } catch (err) {
+          showNotice(
+            'Could not save PDF to local disk',
+            'error',
+            err instanceof Error ? err.message : 'Check write permissions for this folder.'
+          );
+          return;
+        }
+      }
+
+      setDirtyFileIds((prev) => {
+        if (!prev.has(fileId)) return prev;
+        const next = new Set(prev);
+        next.delete(fileId);
+        return next;
+      });
+    },
+    [handlePdfStatsChange, storageSource, diskRootHandle, showNotice]
+  );
+
+  const handlePdfNotify = useCallback(
+    (title: string, detail?: string, tone: ToastNotice['tone'] = 'info') => {
+      showNotice(title, tone, detail);
+    },
+    [showNotice]
+  );
+
+  const handleSaveNow = useCallback(async () => {
     if (!activeFile) return;
     const existingTimer = saveTimersRef.current.get(activeFile.id);
     if (existingTimer) {
       window.clearTimeout(existingTimer);
       saveTimersRef.current.delete(activeFile.id);
     }
+    if (isPdfFile(activeFile.name)) {
+      const bytes = await resolvePdfBytes(activeFile.id, {
+        binaryUrl: activeFile.binaryUrl,
+        isElectron: storageSource === 'electron',
+      });
+      if (!bytes) {
+        showNotice(`Could not read ${activeFile.name}`, 'error');
+        return;
+      }
+      try {
+        if (storageSource === 'electron' && window.micaDesktop?.writeBinaryFile) {
+          await window.micaDesktop.writeBinaryFile(activeFile.id, uint8ToBase64(bytes));
+        } else if (storageSource === 'disk' && diskRootHandle) {
+          await writeFileToDisk(diskRootHandle, activeFile.id, bytes);
+        }
+        setDirtyFileIds((prev) => {
+          if (!prev.has(activeFile.id)) return prev;
+          const next = new Set(prev);
+          next.delete(activeFile.id);
+          return next;
+        });
+        showNotice(`Saved ${activeFile.name}`, 'success');
+      } catch (err) {
+        showNotice(
+          `Could not save ${activeFile.name}`,
+          'error',
+          err instanceof Error ? err.message : undefined
+        );
+      }
+      return;
+    }
     flushSaveFile(activeFile.id, activeFile.content ?? '');
     showNotice(`Saved ${activeFile.name}`, 'success');
-  }, [activeFile, flushSaveFile, showNotice]);
+  }, [activeFile, storageSource, diskRootHandle, flushSaveFile, showNotice]);
 
   useEffect(() => {
     const onSaveKey = (e: KeyboardEvent) => {
@@ -1048,6 +1216,7 @@ export default function App() {
       );
 
       setDirtyFileIds((prev) => {
+        if (prev.has(fileId)) return prev;
         const next = new Set(prev);
         next.add(fileId);
         return next;
@@ -1899,10 +2068,13 @@ export default function App() {
       if (!target) return;
 
       const targetIsFlowchart = target.type === 'file' && isFlowchartFile(target.name);
+      const targetIsPdf = target.type === 'file' && isPdfFile(target.name);
       const cleanName =
         target.type === 'file'
           ? targetIsFlowchart
             ? ensureFlowchartExtension(rawNewName)
+            : targetIsPdf
+            ? ensurePdfExtension(rawNewName)
             : ensureMarkdownExtension(rawNewName)
           : sanitizeName(rawNewName) || target.name;
       if (cleanName === target.name) return;
@@ -1927,7 +2099,12 @@ export default function App() {
       } else if (storageSource === 'disk' && diskRootHandle) {
         try {
           if (target.type === 'file') {
-            await moveFileOnDisk(diskRootHandle, nodeId, newId, target.content ?? '');
+            if (targetIsPdf) {
+              const bytes = await resolvePdfBytes(nodeId, { binaryUrl: target.binaryUrl });
+              await moveFileOnDisk(diskRootHandle, nodeId, newId, bytes ?? new Uint8Array());
+            } else {
+              await moveFileOnDisk(diskRootHandle, nodeId, newId, target.content ?? '');
+            }
           } else {
             await moveFolderOnDisk(diskRootHandle, nodeId, newId, nodes);
           }
@@ -1939,6 +2116,12 @@ export default function App() {
           );
           return;
         }
+      }
+
+      clearSaveTimersForTarget(nodeId, target.type === 'folder');
+
+      if (targetIsPdf || target.type === 'folder') {
+        await movePdfBytes(nodeId, newId, target.type === 'folder');
       }
 
       const oldPrefix = `${nodeId}/`;
@@ -1960,9 +2143,9 @@ export default function App() {
           updatedNode = { ...n, id: updatedId, parentId: updatedParent };
         }
 
-        if (updatedNode.type === 'file' && updatedNode.id !== newId) {
+        if (updatedNode.type === 'file' && updatedNode.id !== newId && !isPdfFile(updatedNode.name)) {
           if (isFlowchartFile(updatedNode.name)) {
-            if (!targetIsFlowchart) {
+            if (!targetIsFlowchart && !targetIsPdf) {
               const { content: rewrittenFlow, changed } =
                 rewriteFlowchartFileContentLinkedNoteIds(
                   updatedNode.content ?? '',
@@ -2036,7 +2219,7 @@ export default function App() {
         });
       }
     },
-    [nodesMap, nodes, storageSource, diskRootHandle, flushSaveFile, showNotice]
+    [nodesMap, nodes, storageSource, diskRootHandle, flushSaveFile, showNotice, clearSaveTimersForTarget]
   );
 
   const handleMoveNode = useCallback(
@@ -2066,10 +2249,18 @@ export default function App() {
           );
           return;
         }
-      } else if (storageSource === 'disk' && diskRootHandle) {
+      }
+
+      const sourceIsPdf = source.type === 'file' && isPdfFile(source.name);
+      if (storageSource === 'disk' && diskRootHandle) {
         try {
           if (source.type === 'file') {
-            await moveFileOnDisk(diskRootHandle, sourceId, newId, source.content ?? '');
+            if (sourceIsPdf) {
+              const bytes = await resolvePdfBytes(sourceId, { binaryUrl: source.binaryUrl });
+              await moveFileOnDisk(diskRootHandle, sourceId, newId, bytes ?? new Uint8Array());
+            } else {
+              await moveFileOnDisk(diskRootHandle, sourceId, newId, source.content ?? '');
+            }
           } else {
             await moveFolderOnDisk(diskRootHandle, sourceId, newId, nodes);
           }
@@ -2081,6 +2272,12 @@ export default function App() {
           );
           return;
         }
+      }
+
+      clearSaveTimersForTarget(sourceId, source.type === 'folder');
+
+      if (sourceIsPdf || source.type === 'folder') {
+        await movePdfBytes(sourceId, newId, source.type === 'folder');
       }
 
       const oldPrefix = `${sourceId}/`;
@@ -2105,6 +2302,7 @@ export default function App() {
 
         if (
           !sourceIsFlowchart &&
+          !sourceIsPdf &&
           updatedNode.type === 'file' &&
           isFlowchartFile(updatedNode.name)
         ) {
@@ -2159,7 +2357,7 @@ export default function App() {
       const destLabel = targetFolderId ? getBaseName(targetFolderId) : localFolderName || 'Root';
       showNotice(`Moved "${source.name}" to ${destLabel}`, 'success');
     },
-    [nodesMap, nodes, storageSource, diskRootHandle, flushSaveFile, localFolderName, showNotice]
+    [nodesMap, nodes, storageSource, diskRootHandle, flushSaveFile, localFolderName, showNotice, clearSaveTimersForTarget]
   );
 
   const handleConfirmDelete = useCallback(async () => {
@@ -2191,33 +2389,52 @@ export default function App() {
       }
     }
 
+    clearSaveTimersForTarget(target.id, target.type === 'folder');
+
     const prefix = `${target.id}/`;
+    if (target.type === 'folder') {
+      await deletePdfBytesByPrefix(prefix);
+    } else if (isPdfFile(target.name)) {
+      await deletePdfBytes(target.id);
+    }
+
     const isRemoved = (id: string) =>
       id === target.id || (target.type === 'folder' && id.startsWith(prefix));
 
     const remainingNodes = nodes.filter((n) => !isRemoved(n.id));
     setNodes(remainingNodes);
 
-    setOpenTabIds((prev) => {
-      const nextTabs = prev.filter((id) => !isRemoved(id));
-      const fallback =
-        nextTabs[0] ?? remainingNodes.find((n) => n.type === 'file')?.id ?? null;
+    const nextTabs = openTabIds.filter((id) => !isRemoved(id));
+    const fallback =
+      nextTabs[0] ?? remainingNodes.find((n) => n.type === 'file')?.id ?? null;
 
-      setPaneFileIds((panes) =>
-        panes.map((paneId, i) => {
-          if (!paneId || !isRemoved(paneId)) return paneId;
-          return i === activePaneIndexRef.current ? fallback : null;
-        })
-      );
+    setPaneFileIds((panes) =>
+      panes.map((paneId, i) => {
+        if (!paneId || !isRemoved(paneId)) return paneId;
+        return i === activePaneIndexRef.current ? fallback : null;
+      })
+    );
 
-      if (activeFileId && isRemoved(activeFileId) && fallback && !nextTabs.includes(fallback)) {
-        return [fallback];
-      }
-      return nextTabs;
+    if (activeFileId && isRemoved(activeFileId) && fallback && !nextTabs.includes(fallback)) {
+      setOpenTabIds([fallback]);
+    } else {
+      setOpenTabIds(nextTabs);
+    }
+
+    setDirtyFileIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      prev.forEach((id) => {
+        if (isRemoved(id)) {
+          next.delete(id);
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
     });
 
     showNotice(`Deleted "${target.name}"`, 'info');
-  }, [deleteTargetNode, storageSource, diskRootHandle, nodes, activeFileId, showNotice]);
+  }, [deleteTargetNode, storageSource, diskRootHandle, nodes, openTabIds, activeFileId, showNotice, clearSaveTimersForTarget]);
 
   const handleTogglePin = useCallback((fileId: string) => {
     setNodes((prev) =>
@@ -2231,15 +2448,66 @@ export default function App() {
       if (!original || original.type !== 'file') return;
 
       const originalIsFlow = isFlowchartFile(original.name);
+      const originalIsPdf = isPdfFile(original.name);
       const { stem, ext } = splitFileNameAndExt(original.name);
-      const fallbackExt = originalIsFlow ? '.flow' : '.md';
-      const { name, id } = getUniquePath(
-        original.parentId,
-        `${stem} Copy${ext || fallbackExt}`,
-        originalIsFlow ? 'flowchart' : 'file'
-      );
+      const fallbackExt = originalIsFlow ? '.flow' : originalIsPdf ? '.pdf' : '.md';
+      let id = '';
+      let name = '';
+      if (originalIsPdf) {
+        const existingIds = new Set(nodes.map((n) => n.id.toLowerCase()));
+        let candidate = ensurePdfExtension(`${stem} Copy${ext || fallbackExt}`);
+        let counter = 2;
+        while (existingIds.has(joinPath(original.parentId, candidate).toLowerCase())) {
+          candidate = ensurePdfExtension(`${stem} Copy (${counter})${ext || fallbackExt}`);
+          counter += 1;
+        }
+        name = candidate;
+        id = joinPath(original.parentId, candidate);
+      } else {
+        const unique = getUniquePath(
+          original.parentId,
+          `${stem} Copy${ext || fallbackExt}`,
+          originalIsFlow ? 'flowchart' : 'file'
+        );
+        name = unique.name;
+        id = unique.id;
+      }
 
-      if (storageSource === 'electron' && window.micaDesktop) {
+      if (originalIsPdf) {
+        const bytes = await resolvePdfBytes(original.id, {
+          binaryUrl: original.binaryUrl,
+          isElectron: storageSource === 'electron',
+        });
+        if (bytes) {
+          await setPdfBytes(id, bytes);
+        } else {
+          await copyPdfBytes(original.id, id);
+        }
+
+        if (storageSource === 'electron' && window.micaDesktop?.writeBinaryFile && bytes) {
+          try {
+            await window.micaDesktop.writeBinaryFile(id, uint8ToBase64(bytes));
+          } catch (err) {
+            showNotice(
+              'Could not duplicate PDF on disk',
+              'error',
+              err instanceof Error ? err.message : undefined
+            );
+            return;
+          }
+        } else if (storageSource === 'disk' && diskRootHandle && bytes) {
+          try {
+            await writeFileToDisk(diskRootHandle, id, bytes);
+          } catch (err) {
+            showNotice(
+              'Could not duplicate PDF on disk',
+              'error',
+              err instanceof Error ? err.message : undefined
+            );
+            return;
+          }
+        }
+      } else if (storageSource === 'electron' && window.micaDesktop) {
         try {
           await window.micaDesktop.writeFile(id, original.content ?? '');
         } catch (err) {
@@ -2270,13 +2538,14 @@ export default function App() {
           name,
           type: 'file',
           parentId: original.parentId,
-          content: original.content ?? '',
+          content: originalIsPdf ? '' : original.content ?? '',
+          binaryUrl: originalIsPdf ? original.binaryUrl : undefined,
           updatedAt: Date.now(),
         },
       ]);
       openFile(id);
     },
-    [nodesMap, getUniquePath, storageSource, diskRootHandle, openFile, showNotice]
+    [nodes, nodesMap, getUniquePath, storageSource, diskRootHandle, openFile, showNotice]
   );
 
   // Import local files or full directory tree (works everywhere, including inside iframes!)
@@ -2284,7 +2553,7 @@ export default function App() {
     async (fileList: FileList, label: string) => {
       const parsed = await parseImportedFileList(fileList, null);
       if (parsed.length === 0) {
-        showNotice('No Markdown (.md / .txt) or Flowchart (.flow) files found in selection.', 'warning');
+        showNotice('No Markdown (.md / .txt), Flowchart (.flow), or PDF (.pdf) files found in selection.', 'warning');
         return;
       }
 
@@ -2293,6 +2562,11 @@ export default function App() {
           try {
             if (item.type === 'folder') {
               await window.micaDesktop.createFolder(item.id);
+            } else if (isPdfFile(item.name)) {
+              const bytes = await getCachedPdfBytes(item.id);
+              if (bytes && window.micaDesktop.writeBinaryFile) {
+                await window.micaDesktop.writeBinaryFile(item.id, uint8ToBase64(bytes));
+              }
             } else {
               await window.micaDesktop.writeFile(item.id, item.content ?? '');
             }
@@ -2305,6 +2579,11 @@ export default function App() {
           try {
             if (item.type === 'folder') {
               await createFolderOnDisk(diskRootHandle, item.id);
+            } else if (isPdfFile(item.name)) {
+              const bytes = await getCachedPdfBytes(item.id);
+              if (bytes) {
+                await writeFileToDisk(diskRootHandle, item.id, bytes);
+              }
             } else {
               await writeFileToDisk(diskRootHandle, item.id, item.content ?? '');
             }
@@ -2634,12 +2913,24 @@ export default function App() {
   }, [nodes, localFolderName, showNotice]);
 
   const handleDownloadFile = useCallback(
-    (fileId: string) => {
+    async (fileId: string) => {
       const target = nodesMap.get(fileId);
       if (!target || target.type !== 'file') return;
+      if (isPdfFile(target.name)) {
+        const bytes = await resolvePdfBytes(target.id, {
+          binaryUrl: target.binaryUrl,
+          isElectron: storageSource === 'electron',
+        });
+        if (!bytes) {
+          showNotice(`Could not download ${target.name}`, 'error');
+          return;
+        }
+        downloadSingleFile(target.name, bytes);
+        return;
+      }
       downloadSingleFile(target.name, target.content ?? '');
     },
-    [nodesMap]
+    [nodesMap, storageSource, showNotice]
   );
 
   const deleteDescendantCount = useMemo(() => {
@@ -2915,7 +3206,7 @@ export default function App() {
                 onOpenDatePicker={handleOpenDatePicker}
               />
 
-              {activeFile && !isActiveFileFlowchart && (
+              {activeFile && !isActiveFileFlowchart && !isActiveFilePdf && (
                 <NoteLabelsBar
                   activeFile={activeFile}
                   labels={activeFileLabels}
@@ -2969,6 +3260,10 @@ export default function App() {
                 onCreateNoteFromFlowchartShape={handleCreateNoteFromFlowchartShape}
                 onJumpToNoteLine={handleJumpToNoteLine}
                 onLinkUnlinkedMention={handleLinkUnlinkedMention}
+                isElectron={storageSource === 'electron'}
+                onPdfBytesChanged={handlePdfBytesChanged}
+                onPdfStatsChange={handlePdfStatsChange}
+                onNotify={handlePdfNotify}
               />
             </>
           )}
@@ -2991,6 +3286,27 @@ export default function App() {
                   {activeFlowchartStats.arrows === 1 ? 'arrow' : 'arrows'}
                 </span>
               </>
+            ) : isActiveFilePdf ? (
+              activePdfStats ? (
+                <>
+                  <span>
+                    {activePdfStats.pageCount}{' '}
+                    {activePdfStats.pageCount === 1 ? 'page' : 'pages'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {activePdfStats.annotationCount}{' '}
+                    {activePdfStats.annotationCount === 1 ? 'highlight' : 'highlights'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {activePdfStats.commentCount}{' '}
+                    {activePdfStats.commentCount === 1 ? 'comment' : 'comments'}
+                  </span>
+                </>
+              ) : (
+                <span>Loading PDF...</span>
+              )
             ) : (
               <>
                 <span>
@@ -3018,9 +3334,15 @@ export default function App() {
               : 'Browser Storage'}
           </span>
           <span aria-hidden="true">·</span>
-          <span>UTF-8</span>
+          <span>{isActiveFilePdf ? 'Binary' : 'UTF-8'}</span>
           <span aria-hidden="true">·</span>
-          <span>{isActiveFileFlowchart ? 'Flowchart' : 'Markdown'}</span>
+          <span>
+            {isActiveFilePdf
+              ? 'PDF'
+              : isActiveFileFlowchart
+              ? 'Flowchart'
+              : 'Markdown'}
+          </span>
         </div>
       </footer>
 

@@ -1275,3 +1275,82 @@
 .mindmap-collection.is-active .mindmap-collection-grip {
   opacity: 0.95;
 }
+
+/* PDF.js v6 Text Layer (pixel-accurate transparent selectable overlay) */
+.mica-pdf-text-layer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.mica-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.mica-pdf-text-layer > :not(.markedContent),
+.mica-pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.mica-pdf-text-layer .markedContent {
+  display: contents;
+}
+
+.mica-pdf-text-layer ::selection {
+  background: rgba(0, 103, 192, 0.24);
+  color: transparent;
+}
+
+.mica-pdf-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+
+.mica-pdf-text-layer .endOfContent.active {
+  top: 0;
+}
+
+@keyframes mica-pdf-annot-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(0, 103, 192, 0.65);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(0, 103, 192, 0.18);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(0, 103, 192, 0);
+  }
+}
+
+.mica-pdf-annot-flash {
+  animation: mica-pdf-annot-pulse 0.9s ease-out 2;
+}
+

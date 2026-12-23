@@ -52,7 +52,7 @@ import {
   SHAPE_COLOR_STYLES,
   snapToGrid,
 } from '../utils/flowchartUtils';
-import { isFlowchartFile } from '../utils/localFs';
+import { isFlowchartFile, isPdfFile } from '../utils/localFs';
 
 export interface FlowchartViewProps {
   file: WorkspaceNode;
@@ -289,7 +289,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
   const workspaceFilesMap = useMemo(() => {
     const map = new Map<string, WorkspaceNode>();
     for (const n of workspaceNodes) {
-      if (n.type === 'file' && !isFlowchartFile(n.name)) map.set(n.id, n);
+      if (n.type === 'file' && !isFlowchartFile(n.name) && !isPdfFile(n.name)) map.set(n.id, n);
     }
     return map;
   }, [workspaceNodes]);
@@ -297,7 +297,7 @@ export const FlowchartView: React.FC<FlowchartViewProps> = ({
   const workspaceFiles = useMemo(
     () =>
       workspaceNodes
-        .filter((n) => n.type === 'file' && !isFlowchartFile(n.name))
+        .filter((n) => n.type === 'file' && !isFlowchartFile(n.name) && !isPdfFile(n.name))
         .sort((a, b) => a.id.localeCompare(b.id, undefined, { sensitivity: 'base' })),
     [workspaceNodes]
   );

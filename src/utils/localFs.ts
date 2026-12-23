@@ -7,8 +7,11 @@ import {
   WorkspaceNode,
 } from '../types/notes';
 
+import { getCachedPdfBytes, setPdfBytes } from './pdfBinaryStore';
+
 export const ALLOWED_EXTENSIONS = ['.md', '.markdown', '.txt'];
 export const FLOWCHART_EXTENSIONS = ['.flow', '.flow.json'];
+export const PDF_EXTENSIONS = ['.pdf'];
 
 export function isSupportedMarkdownFile(filename: string): boolean {
   const lower = filename.toLowerCase();
@@ -20,8 +23,13 @@ export function isFlowchartFile(filename: string): boolean {
   return FLOWCHART_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
+export function isPdfFile(filename: string): boolean {
+  const lower = filename.toLowerCase();
+  return PDF_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
 export function isSupportedWorkspaceFile(filename: string): boolean {
-  return isSupportedMarkdownFile(filename) || isFlowchartFile(filename);
+  return isSupportedMarkdownFile(filename) || isFlowchartFile(filename) || isPdfFile(filename);
 }
 
 export function sanitizeName(raw: string): string {
@@ -45,13 +53,27 @@ export function ensureFlowchartExtension(raw: string): string {
   return `${clean}.flow`;
 }
 
+export function ensurePdfExtension(raw: string): string {
+  const clean = sanitizeName(raw);
+  if (!clean) return 'Document.pdf';
+  if (isPdfFile(clean)) return clean;
+  return `${clean}.pdf`;
+}
+
 export function stripFlowchartExtension(filename: string): string {
   return filename.replace(/\.flow(\.json)?$/i, '');
+}
+
+export function stripPdfExtension(filename: string): string {
+  return filename.replace(/\.pdf$/i, '');
 }
 
 export function stripWorkspaceExtension(filename: string): string {
   if (isFlowchartFile(filename)) {
     return stripFlowchartExtension(filename);
+  }
+  if (isPdfFile(filename)) {
+    return stripPdfExtension(filename);
   }
   return filename.replace(/\.(md|markdown|txt)$/i, '');
 }
@@ -278,16 +300,29 @@ export async function readLocalDirectoryRecursive(
       if (!isSupportedWorkspaceFile(name)) continue;
       try {
         const file = await handle.getFile();
-        const content = await file.text();
         const filePath = joinPath(parentPath, name);
-        nodes.push({
-          id: filePath,
-          name,
-          type: 'file',
-          parentId: parentPath,
-          content,
-          updatedAt: file.lastModified || Date.now(),
-        });
+        if (isPdfFile(name)) {
+          const buf = await file.arrayBuffer();
+          await setPdfBytes(filePath, new Uint8Array(buf));
+          nodes.push({
+            id: filePath,
+            name,
+            type: 'file',
+            parentId: parentPath,
+            content: '',
+            updatedAt: file.lastModified || Date.now(),
+          });
+        } else {
+          const content = await file.text();
+          nodes.push({
+            id: filePath,
+            name,
+            type: 'file',
+            parentId: parentPath,
+            content,
+            updatedAt: file.lastModified || Date.now(),
+          });
+        }
       } catch {
         // Skip unreadable files gracefully
       }
@@ -315,14 +350,14 @@ async function resolveDirectoryHandle(
 export async function writeFileToDisk(
   root: FSADirectoryHandle,
   filePath: string,
-  content: string
+  content: string | Uint8Array | Blob
 ): Promise<void> {
   const parentPath = getParentPath(filePath);
   const fileName = getBaseName(filePath);
   const dir = await resolveDirectoryHandle(root, parentPath, true);
   const fileHandle: FSAFileHandle = await dir.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable();
-  await writable.write(content);
+  await writable.write(content as string | Blob | BufferSource);
   await writable.close();
 }
 
@@ -348,7 +383,7 @@ export async function moveFileOnDisk(
   root: FSADirectoryHandle,
   oldPath: string,
   newPath: string,
-  content: string
+  content: string | Uint8Array | Blob
 ): Promise<void> {
   if (oldPath === newPath) return;
   await writeFileToDisk(root, newPath, content);
@@ -376,19 +411,50 @@ export async function moveFolderOnDisk(
   // Write files into new paths
   for (const node of descendants.filter((n) => n.type === 'file')) {
     const targetPath = newFolderPath + node.id.slice(oldFolderPath.length);
-    await writeFileToDisk(root, targetPath, node.content ?? '');
+    if (isPdfFile(node.name)) {
+      let pdfBytes = await getCachedPdfBytes(node.id);
+      if (!pdfBytes) {
+        try {
+          const srcParent = await resolveDirectoryHandle(root, getParentPath(node.id), false);
+          const srcFileHandle = await srcParent.getFileHandle(getBaseName(node.id), { create: false });
+          const srcFile = await srcFileHandle.getFile();
+          pdfBytes = new Uint8Array(await srcFile.arrayBuffer());
+        } catch {
+          // Fall through to binaryUrl if available
+        }
+      }
+      if (!pdfBytes && node.binaryUrl) {
+        try {
+          const res = await fetch(node.binaryUrl);
+          if (res.ok) pdfBytes = new Uint8Array(await res.arrayBuffer());
+        } catch {
+          // Skip unavailable bundled PDF
+        }
+      }
+      if (pdfBytes) {
+        await writeFileToDisk(root, targetPath, pdfBytes);
+      }
+    } else {
+      await writeFileToDisk(root, targetPath, node.content ?? '');
+    }
   }
 
   // Remove old folder recursively
   await deleteEntryOnDisk(root, oldFolderPath, true);
 }
 
-// Download a single workspace file (.md or .flow) to the local machine
-export function downloadSingleFile(name: string, content: string): void {
-  const mimeType = isFlowchartFile(name)
-    ? 'application/json;charset=utf-8'
-    : 'text/markdown;charset=utf-8';
-  const blob = new Blob([content], { type: mimeType });
+// Download a single workspace file (.md, .flow, or .pdf) to the local machine
+export function downloadSingleFile(name: string, content: string | Uint8Array): void {
+  const mimeType = isPdfFile(name)
+    ? 'application/pdf'
+    : isFlowchartFile(name)
+      ? 'application/json;charset=utf-8'
+      : 'text/markdown;charset=utf-8';
+  const payload: BlobPart =
+    content instanceof Uint8Array
+      ? (content.slice().buffer as ArrayBuffer)
+      : content;
+  const blob = new Blob([payload], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -396,7 +462,7 @@ export function downloadSingleFile(name: string, content: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // Export entire folder structure as a .zip archive
@@ -407,13 +473,26 @@ export async function exportWorkspaceZip(
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
 
-  nodes.forEach((node) => {
+  for (const node of nodes) {
     if (node.type === 'folder') {
       zip.folder(node.id);
+    } else if (isPdfFile(node.name)) {
+      let bytes = await getCachedPdfBytes(node.id);
+      if (!bytes && node.binaryUrl) {
+        try {
+          const res = await fetch(node.binaryUrl);
+          if (res.ok) bytes = new Uint8Array(await res.arrayBuffer());
+        } catch {
+          // Skip unavailable bundled PDF
+        }
+      }
+      if (bytes) {
+        zip.file(node.id, bytes, { binary: true });
+      }
     } else {
       zip.file(node.id, node.content ?? '');
     }
-  });
+  }
 
   const blob = await zip.generateAsync({ type: 'blob' });
   const url = URL.createObjectURL(blob);
@@ -424,7 +503,7 @@ export async function exportWorkspaceZip(
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // Read files imported from <input type="file" webkitdirectory> or multi-file <input type="file">
@@ -463,19 +542,35 @@ export async function parseImportedFileList(
     }
 
     const rawLeaf = segments[segments.length - 1] || file.name;
-    const fileName = isFlowchartFile(rawLeaf)
-      ? ensureFlowchartExtension(rawLeaf)
-      : ensureMarkdownExtension(rawLeaf);
+    const isPdf = isPdfFile(rawLeaf);
+    const fileName = isPdf
+      ? ensurePdfExtension(rawLeaf)
+      : isFlowchartFile(rawLeaf)
+        ? ensureFlowchartExtension(rawLeaf)
+        : ensureMarkdownExtension(rawLeaf);
     const filePath = joinPath(currentParent, fileName);
-    const content = await file.text();
-    imported.push({
-      id: filePath,
-      name: fileName,
-      type: 'file',
-      parentId: currentParent,
-      content,
-      updatedAt: file.lastModified || Date.now(),
-    });
+    if (isPdf) {
+      const buf = await file.arrayBuffer();
+      await setPdfBytes(filePath, new Uint8Array(buf));
+      imported.push({
+        id: filePath,
+        name: fileName,
+        type: 'file',
+        parentId: currentParent,
+        content: '',
+        updatedAt: file.lastModified || Date.now(),
+      });
+    } else {
+      const content = await file.text();
+      imported.push({
+        id: filePath,
+        name: fileName,
+        type: 'file',
+        parentId: currentParent,
+        content,
+        updatedAt: file.lastModified || Date.now(),
+      });
+    }
   }
 
   return imported;

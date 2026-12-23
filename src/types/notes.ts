@@ -5,7 +5,8 @@ export interface WorkspaceNode {
   name: string;
   type: NodeType;
   parentId: string | null; // null = root
-  content?: string; // only for files
+  content?: string; // only for text/markdown/flowchart files
+  binaryUrl?: string; // optional bundled URL for lazy-loaded binary files (e.g. PDFs)
   updatedAt: number;
   pinned?: boolean;
 }
@@ -49,6 +50,8 @@ export interface MicaDesktopAPI {
   refreshWorkspace: () => Promise<DesktopWorkspacePayload | null>;
   disconnectFolder: () => Promise<boolean>;
   writeFile: (relativePath: string, content: string) => Promise<boolean>;
+  readBinaryFile?: (relativePath: string) => Promise<string | null>;
+  writeBinaryFile?: (relativePath: string, base64: string) => Promise<boolean>;
   createFolder: (relativePath: string) => Promise<boolean>;
   deleteEntry: (relativePath: string) => Promise<boolean>;
   moveEntry: (oldRelativePath: string, newRelativePath: string) => Promise<boolean>;
